@@ -1,7 +1,6 @@
 plugins {
     id("java")
-    id("application")
-    id("org.javamodularity.moduleplugin") version "1.8.12"
+    id("org.javamodularity.moduleplugin") version "1.8.12" apply false
 }
 
 group = "org.voxelgame"
@@ -9,19 +8,6 @@ version = "1.0-SNAPSHOT"
 
 repositories {
     mavenCentral()
-}
-
-dependencies {
-    // Root project dependencies (if any)
-}
-
-application {
-    mainClass.set("org.voxelgame.Main")
-    mainModule.set("org.voxelgame.client")
-}
-
-java {
-    modularity.inferModulePath.set(true)
 }
 
 subprojects {
@@ -49,5 +35,5 @@ subprojects {
 
 tasks.withType<JavaCompile> {
     options.encoding = "UTF-8"
-    options.compilerArgs << "-Xlint:unchecked" << "-Xlint:deprecation"
+    options.compilerArgs.addAll(listOf("-Xlint:unchecked", "-Xlint:deprecation"))
 }
