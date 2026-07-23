@@ -1,3 +1,5 @@
+import jdk.jfr.internal.JVM.include
+
 plugins {
     java
     application
@@ -5,6 +7,8 @@ plugins {
 
 group = "org.voxelgame"
 version = "1.0-SNAPSHOT"
+rootProject.name = "voxelgame"
+include(":common", ":client")
 
 repositories {
     mavenCentral()
