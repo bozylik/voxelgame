@@ -1,0 +1,13 @@
+voxelgame/
+├── build.gradle.kts          (root)
+├── settings.gradle.kts
+├── common/
+│   ├── build.gradle.kts
+│   └── src/main/java/
+│       ├── module-info.java
+│       └── org/voxelgame/...
+└── client/
+    ├── build.gradle.kts
+    └── src/main/java/
+        ├── module-info.java
+        └── org/voxelgame/...
