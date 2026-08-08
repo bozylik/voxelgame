@@ -91,4 +91,14 @@ public class Chunk {
     public Vector3f getPosition() {
         return position;
     }
+
+    /** Контрольная сумма данных блоков — для проверки детерминизма и целостности. */
+    public long checksum() {
+        long h = 0x9E3779B97F4A7C15L;
+        for (int x = 0; x < SIZE; x++)
+            for (int y = 0; y < HEIGHT; y++)
+                for (int z = 0; z < SIZE; z++)
+                    h = h * 31 + blocks[x][y][z];
+        return h;
+    }
 }

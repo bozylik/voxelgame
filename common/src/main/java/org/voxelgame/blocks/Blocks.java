@@ -34,7 +34,7 @@ public class Blocks {
         ));
     }
 
-    public static BlockType get(short id) {
+    public static BlockType getBlockType(short id) {
         return registry.get(id);
     }
 }

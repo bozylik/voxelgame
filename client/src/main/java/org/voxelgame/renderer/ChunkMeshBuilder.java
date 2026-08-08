@@ -20,7 +20,7 @@ import java.util.Map;
  * Utilizes a custom mesh approach with face culling to ensure only visible
  * surfaces are rendered, significantly reducing polygon count and draw calls.
  */
-public class ChunkRenderer {
+public class ChunkMeshBuilder {
 
     /** Buffer for raw vertex coordinates. */
     private final List<Vector3f> vertices = new ArrayList<>();
@@ -182,7 +182,7 @@ public class ChunkRenderer {
         vertices.add(new Vector3f(x + 1, y + 1, z));
         vertices.add(new Vector3f(x, y + 1, z));
 
-        BlockType type = Blocks.get(blockId);
+        BlockType type = Blocks.getBlockType(blockId);
         int[] tex = type.getTexture("Top");
         addSharedFaceData(offset, 0, 1, 0, tex[0], tex[1]);
     }
@@ -197,7 +197,7 @@ public class ChunkRenderer {
         vertices.add(new Vector3f(x + 1, y, z + 1));
         vertices.add(new Vector3f(x, y, z + 1));
 
-        BlockType type = Blocks.get(blockId);
+        BlockType type = Blocks.getBlockType(blockId);
         int[] tex = type.getTexture("Bottom");
         addSharedFaceData(offset, 0, -1, 0, tex[0], tex[1]);
     }
@@ -212,7 +212,7 @@ public class ChunkRenderer {
         vertices.add(new Vector3f(x + 1, y + 1, z));
         vertices.add(new Vector3f(x + 1, y + 1, z + 1));
 
-        BlockType type = Blocks.get(blockId);
+        BlockType type = Blocks.getBlockType(blockId);
         int[] tex = type.getTexture("Side"); // Боковая текстура
         addSharedFaceData(offset, 1, 0, 0, tex[0], tex[1]);
     }
@@ -227,7 +227,7 @@ public class ChunkRenderer {
         vertices.add(new Vector3f(x, y + 1, z + 1));
         vertices.add(new Vector3f(x, y + 1, z));
 
-        BlockType type = Blocks.get(blockId);
+        BlockType type = Blocks.getBlockType(blockId);
         int[] tex = type.getTexture("Side"); // Боковая текстура
         addSharedFaceData(offset, -1, 0, 0, tex[0], tex[1]);
     }
@@ -242,7 +242,7 @@ public class ChunkRenderer {
         vertices.add(new Vector3f(x + 1, y + 1, z + 1));
         vertices.add(new Vector3f(x, y + 1, z + 1));
 
-        BlockType type = Blocks.get(blockId);
+        BlockType type = Blocks.getBlockType(blockId);
         int[] tex = type.getTexture("Side"); // Боковая текстура
         addSharedFaceData(offset, 0, 0, 1, tex[0], tex[1]);
     }
@@ -257,7 +257,7 @@ public class ChunkRenderer {
         vertices.add(new Vector3f(x, y + 1, z));
         vertices.add(new Vector3f(x + 1, y + 1, z));
 
-        BlockType type = Blocks.get(blockId);
+        BlockType type = Blocks.getBlockType(blockId);
         int[] tex = type.getTexture("Side"); // Боковая текстура
         addSharedFaceData(offset, 0, 0, -1, tex[0], tex[1]);
     }
