@@ -30,33 +30,32 @@ public class ServerPlayerController {
 
     /** Обрабатывает ввод за один игровой тик. */
     public void processPendingCommands(float tpf) {
-        // Дренируем очередь: level — из свежайшей, edge — как ИЛИ по всей пачке.
+        // Дренируем очередь: level — из свежайшей, edge (jump) — как ИЛИ по всей пачке.
         InputCommand latest = null;
-        boolean jumpSeen = false;
+        boolean jumpSeen = false;              // ← NEW: sticky edge
         InputCommand cmd;
 
         while ((cmd = commandQueue.poll()) != null) {
-            if (cmd.jump) jumpSeen = true;   // запоминаем edge даже из отбрасываемых
+            if (cmd.jump) jumpSeen = true;     // ← NEW: запоминаем, даже если команду отбросим
             latest = cmd;
         }
 
         boolean hadCommand = (latest != null);
         if (!hadCommand) {
-            latest = new InputCommand();     // холостой ввод — гравитация работает
+            latest = new InputCommand();       // холостой ввод — гравитация работает
         }
 
-        latest.tpf = tpf;                    // серверный фиксированный tpf; клиентскому не верим
-        if (jumpSeen) latest.jump = true;    // восстанавливаем edge, потерянный в пачке
+        latest.tpf = tpf;                      // серверный фиксированный tpf
+        if (jumpSeen) latest.jump = true;      // ← NEW: восстанавливаем edge
 
-        // Позиция до шага — для античита.
         prevX = state.getX();
         prevY = state.getY();
         prevZ = state.getZ();
 
-        PlayerPhysics.step(state, latest, world);   // ровно один шаг за тик
+        PlayerPhysics.step(state, latest, world);
 
         if (hadCommand) {
-            lastAckedCmd = latest.sequenceId;       // ack только для реальной команды
+            lastAckedCmd = latest.sequenceId;  // ack только для реальной команды
         }
 
         validateState(tpf);

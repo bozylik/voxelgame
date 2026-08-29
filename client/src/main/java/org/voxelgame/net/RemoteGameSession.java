@@ -1,0 +1,232 @@
+package org.voxelgame.net;
+
+import com.google.protobuf.InvalidProtocolBufferException;
+import org.voxelgame.Simulation;
+import org.voxelgame.net.proto.CommandMapper;
+import org.voxelgame.net.proto.StateMapper;
+import org.voxelgame.player.InputCommand;
+import org.voxelgame.player.PlayerPhysics;
+import org.voxelgame.player.PlayerState;
+import org.voxelgame.proto.InputCommandPacket;
+import org.voxelgame.proto.StatePacket;
+import org.voxelgame.world.WorldManager;
+
+import java.io.IOException;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetSocketAddress;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.LinkedList;
+import java.util.Queue;
+import java.util.logging.Logger;
+
+/**
+ * Сетевая сессия с Client-Side Prediction и Reconciliation.
+ *
+ * Prediction: применяет команду локально сразу (мгновенный отклик).
+ * Reconciliation: при получении STATE от сервера сверяет и корректирует.
+ * Replay: переигрывает неподтверждённые команды поверх серверного состояния.
+ */
+public class RemoteGameSession implements GameSession {
+
+    private static final Logger LOG = Logger.getLogger(RemoteGameSession.class.getName());
+
+    private final PlayerState state;
+    private final WorldManager world;  // ← НОВОЕ: для локальной физики
+    private final DatagramSocket socket;
+    private final InetSocketAddress serverAddress;
+
+    private int seed;
+    private float spawnX, spawnY, spawnZ;
+    private boolean connected = false;
+
+    /** Поток приёма пакетов от сервера. */
+    private Thread receiverThread;
+    private volatile boolean running = true;
+    private volatile Runnable onReconciliation;
+
+    // ─── НОВОЕ: буфер для prediction/reconciliation ─────────────
+    private final Queue<InputCommand> pendingInputs = new LinkedList<>();
+
+    public RemoteGameSession(PlayerState state, WorldManager world, String host, int port) throws IOException {
+        this.state = state;
+        this.world = world;  // ← сохраняем для prediction
+        this.socket = new DatagramSocket();
+        this.serverAddress = new InetSocketAddress(host, port);
+
+        // Сначала подключаемся (main thread читает сокет)
+        connect();
+
+        // Потом запускаем receiver (он начнёт читать STATE)
+        startReceiver();
+    }
+
+    /** Отправляет HELLO и ждёт HELLO_ACK (seed + спавн). */
+    private void connect() throws IOException {
+        // Отправляем HELLO (тип=0, пустое тело)
+        byte[] hello = new byte[]{ (byte) PacketType.HELLO.getCode() };
+        socket.send(new DatagramPacket(hello, hello.length, serverAddress));
+        LOG.info("Sent HELLO to " + serverAddress);
+
+        // Ждём HELLO_ACK (с таймаутом 3 сек), игнорируя другие пакеты
+        byte[] buf = new byte[512];
+        socket.setSoTimeout(3000);
+
+        try {
+            while (true) {
+                DatagramPacket resp = new DatagramPacket(buf, buf.length);
+                socket.receive(resp);
+
+                int type = buf[0] & 0xFF;
+
+                // Игнорируем все пакеты, кроме HELLO_ACK
+                if (type != PacketType.HELLO_ACK.getCode()) {
+                    LOG.fine("Ignoring packet type=" + type + ", waiting for HELLO_ACK");
+                    continue;
+                }
+
+                // Получили HELLO_ACK — парсим
+                ByteBuffer body = ByteBuffer.wrap(buf, 1, resp.getLength() - 1)
+                        .order(ByteOrder.LITTLE_ENDIAN);
+                seed = body.getInt();
+                spawnX = body.getFloat();
+                spawnY = body.getFloat();
+                spawnZ = body.getFloat();
+
+                LOG.info(String.format("Connected: seed=%d, spawn=(%.1f, %.1f, %.1f)",
+                        seed, spawnX, spawnY, spawnZ));
+
+                // Применяем спавн к состоянию
+                state.setPosition(spawnX, spawnY, spawnZ);
+                connected = true;
+                break;  // выходим из цикла
+            }
+        } catch (IOException e) {
+            LOG.severe("Failed to connect: " + e.getMessage());
+            throw e;
+        } finally {
+            socket.setSoTimeout(0);  // убираем таймаут
+        }
+    }
+
+    /** Поток приёма STATE от сервера. */
+    private void startReceiver() {
+        receiverThread = new Thread(() -> {
+            byte[] buf = new byte[512];
+            while (running) {
+                try {
+                    DatagramPacket packet = new DatagramPacket(buf, buf.length);
+                    socket.receive(packet);
+
+                    int type = buf[0] & 0xFF;
+                    if (type == PacketType.STATE.getCode()) {
+                        byte[] body = new byte[packet.getLength() - 1];
+                        System.arraycopy(buf, 1, body, 0, body.length);
+                        handleState(body);
+                    }
+                } catch (IOException e) {
+                    if (running) {
+                        LOG.warning("Receive error: " + e.getMessage());
+                    }
+                }
+            }
+        }, "RemoteGameSession-Receiver");
+        receiverThread.setDaemon(true);
+        receiverThread.start();
+    }
+
+    /**
+     * НОВОЕ: Reconciliation + Replay.
+     *
+     * 1. Удаляем подтверждённые команды из буфера.
+     * 2. Применяем серверное состояние (откат).
+     * 3. Переигрываем оставшиеся команды (replay).
+     */
+    private void handleState(byte[] body) {
+        try {
+            StatePacket packet = StatePacket.parseFrom(body);
+            int ackedId = packet.getSequenceId();
+
+            // 1. Удаляем подтверждённые команды
+            while (!pendingInputs.isEmpty() &&
+                    pendingInputs.peek().sequenceId <= ackedId) {
+                pendingInputs.poll();
+            }
+
+            // 2. Откат к серверному состоянию
+            StateMapper.applyTo(packet, state);
+
+            // 3. Replay оставшихся команд
+            for (InputCommand cmd : pendingInputs) {
+                PlayerPhysics.step(state, cmd, world);
+            }
+
+            // ← НОВОЕ: уведомляем контроллер, что state изменился
+            Runnable cb = onReconciliation;
+            if (cb != null) {
+                cb.run();
+            }
+
+        } catch (InvalidProtocolBufferException e) {
+            LOG.warning("Failed to parse STATE: " + e.getMessage());
+        }
+    }
+
+    /**
+     * НОВОЕ: Prediction + отправка на сервер.
+     *
+     * 1. Сохраняем команду в буфер (для replay).
+     * 2. Применяем команду локально (prediction — мгновенный отклик).
+     * 3. Отправляем команду на сервер.
+     */
+    @Override
+    public void sendCommand(InputCommand cmd) {
+        if (!connected) return;
+
+        // 1. Сохраняем в буфер (для replay при reconciliation)
+        pendingInputs.add(cmd);
+
+        // 2. Prediction: применяем команду локально СРАЗУ
+        PlayerPhysics.step(state, cmd, world);
+
+        // 3. Отправляем на сервер
+        try {
+            InputCommandPacket packet = CommandMapper.toPacket(cmd);
+            byte[] body = packet.toByteArray();
+            byte[] full = new byte[1 + body.length];
+            full[0] = (byte) PacketType.INPUT.getCode();
+            System.arraycopy(body, 0, full, 1, body.length);
+
+            socket.send(new DatagramPacket(full, full.length, serverAddress));
+        } catch (IOException e) {
+            LOG.warning("Failed to send INPUT: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public void sendBreakRequest(int x, int y, int z) {
+        // TODO: реализовать позже (BlockHandler на сервере)
+        LOG.info("sendBreakRequest not implemented yet: " + x + "," + y + "," + z);
+    }
+
+    public void disconnect() {
+        running = false;
+        socket.close();
+        LOG.info("Disconnected");
+    }
+
+    public int getSeed() { return seed; }
+    public float getSpawnX() { return spawnX; }
+    public float getSpawnY() { return spawnY; }
+    public float getSpawnZ() { return spawnZ; }
+
+    @Override
+    public PlayerState getLocalState() {
+        return state;
+    }
+
+    public void setOnReconciliation(Runnable callback) {
+        this.onReconciliation = callback;
+    }
+}

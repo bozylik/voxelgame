@@ -1,0 +1,46 @@
+syntax = "proto3";
+
+option java_package = "org.voxelgame.proto";
+option java_multiple_files = true;
+
+// ─── Состояние игрока (сервер → клиент) ────────────────────────
+message StatePacket {
+  int32 sequence_id = 1;   // последний подтверждённый сервером sequenceId команды
+  float x = 2;
+  float y = 3;
+  float z = 4;
+  float vx = 5;
+  float vy = 6;
+  float vz = 7;
+  bool on_ground = 8;
+}
+
+// ─── Команда ввода (клиент → сервер) ───────────────────────────
+message InputCommandPacket {
+  int32 sequence_id = 1;
+  bool forward = 2;
+  bool backward = 3;
+  bool left = 4;
+  bool right = 5;
+  bool jump = 6;
+  float cam_dir_x = 7;
+  float cam_dir_z = 8;
+  float cam_left_x = 9;
+  float cam_left_z = 10;
+  // tpf НЕ передаём — сервер использует свой фиксированный шаг
+}
+
+// ─── Изменение блока (сервер → все клиенты) ────────────────────
+message BlockChangedPacket {
+  int32 x = 1;
+  int32 y = 2;
+  int32 z = 3;
+  int32 block_type = 4;   // short → int32 (protobuf не имеет uint16/int16)
+}
+
+// ─── Данные чанка (сервер → клиент при спавне/подгрузке) ──────
+message ChunkPacket {
+  int32 chunk_x = 1;
+  int32 chunk_z = 2;
+  bytes blocks = 3;       // RLE-сжатые данные блоков (свой формат внутри bytes)
+}

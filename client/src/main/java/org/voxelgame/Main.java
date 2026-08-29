@@ -11,17 +11,20 @@ import com.jme3.texture.Texture;
 
 import org.voxelgame.player.Player;
 import org.voxelgame.player.ClientPlayerController;
-import org.voxelgame.player.PlayerState;          // ← добавлен (данные из common)
+import org.voxelgame.player.PlayerState;
 import org.voxelgame.world.ClientWorldManager;
 import org.voxelgame.net.GameSession;
-import org.voxelgame.net.LocalGameSession;
+import org.voxelgame.net.RemoteGameSession;
+
+import java.io.IOException;
 
 public class Main extends SimpleApplication {
 
     private PlayerState playerState;
     private Player playerVisual;
     private ClientPlayerController playerController;
-    private ClientWorldManager worldManager;      // ← конкретный тип (нужен update)
+    private ClientWorldManager worldManager;
+    private RemoteGameSession session;  // ← новое поле
 
     public static void main(String[] args) {
         Main app = new Main();
@@ -62,19 +65,25 @@ public class Main extends SimpleApplication {
         mat.setColor("Ambient", ColorRGBA.White);
         mat.setColor("Diffuse", ColorRGBA.White);
 
-        worldManager = new ClientWorldManager(rootNode, mat);   // ← реализация
+        worldManager = new ClientWorldManager(rootNode, mat);
 
-        // ─── Игрок: данные → визуал → контроллер ───────────────
+        // ─── Игрок: данные → визуал ────────────────────────────
         playerState = new PlayerState();
         playerState.setPosition(0.5f, 100.0f, 0.5f);
 
         playerVisual = new Player(assetManager, playerState);
         rootNode.attachChild(playerVisual.getNode());
 
-        // ClientWorldManager автоматически приводится к WorldManager (интерфейсу)
-        // Сессия — канал намерений. В одиночке применяет физику/запись синхронно.
-        GameSession session = new LocalGameSession(playerState, worldManager);
+        // ─── Сетевая сессия (вместо локальной) ─────────────────
+        try {
+            session = new RemoteGameSession(playerState, worldManager, "127.0.0.1", 7777);
+        } catch (IOException e) {
+            System.err.println("Failed to connect to server: " + e.getMessage());
+            stop();
+            return;
+        }
 
+        // ─── Контроллер ────────────────────────────────────────
         playerController = new ClientPlayerController(
                 playerState, playerVisual, worldManager, session);
         playerController.initKeys(inputManager);
@@ -82,7 +91,17 @@ public class Main extends SimpleApplication {
 
     @Override
     public void simpleUpdate(float tpf) {
-        playerController.update(tpf, cam);
-        worldManager.update(cam.getLocation());   // ← метод есть только в ClientWorldManager
+        if (playerController != null) {
+            playerController.update(tpf, cam);
+        }
+        worldManager.update(cam.getLocation());
+    }
+
+    @Override
+    public void destroy() {
+        if (session != null) {
+            session.disconnect();
+        }
+        super.destroy();
     }
 }

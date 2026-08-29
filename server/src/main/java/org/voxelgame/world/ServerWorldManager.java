@@ -31,8 +31,7 @@ public class ServerWorldManager implements WorldManager {
     public boolean isBlockSolid(float gx, float gy, float gz) {
         int chunkX = (int) Math.floor(gx / Chunk.SIZE);
         int chunkZ = (int) Math.floor(gz / Chunk.SIZE);
-        Chunk chunk = chunks.get(chunkX + "_" + chunkZ);
-        if (chunk == null) return true;   // незагруженный чанк = твёрдый (безопасность физики)
+        Chunk chunk = getOrGenerateChunk(chunkX, chunkZ);  // незагруженный чанк = твёрдый (безопасность физики)
 
         int localX = (int) Math.floor(gx) - chunkX * Chunk.SIZE;
         int localZ = (int) Math.floor(gz) - chunkZ * Chunk.SIZE;

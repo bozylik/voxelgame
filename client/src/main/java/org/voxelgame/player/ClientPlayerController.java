@@ -12,6 +12,7 @@ import org.voxelgame.Simulation;
 import org.voxelgame.net.GameSession;
 import org.voxelgame.world.BlockRaycaster;
 import org.voxelgame.world.WorldManager;
+import org.voxelgame.net.RemoteGameSession;
 
 public class ClientPlayerController {
 
@@ -25,6 +26,7 @@ public class ClientPlayerController {
 
     // ─── Фиксированный тикрейт (аккумулятор) ───────────────────
     private float accumulator = 0f;
+    private volatile boolean needsResync = false;
     /** Защита от «спирали смерти» при лагах: не копим больше этого времени. */
     private static final float MAX_FRAME_TIME = 0.25f;
 
@@ -46,10 +48,13 @@ public class ClientPlayerController {
         this.playerVisual = playerVisual;
         this.world = world;
         this.session = session;
-        // Инициализируем интерполяцию текущей позицией
         prevX = currX = state.getX();
         prevY = currY = state.getY();
         prevZ = currZ = state.getZ();
+
+        if (session instanceof RemoteGameSession) {
+            ((RemoteGameSession) session).setOnReconciliation(() -> needsResync = true);
+        }
     }
 
     public void initKeys(InputManager inputManager) {
@@ -78,19 +83,30 @@ public class ClientPlayerController {
     public void update(float tpf, Camera cam) {
         this.cam = cam;
 
+        // ← НОВОЕ: если произошёл откат/реплей, подхватываем новую позицию
+        if (needsResync) {
+            float x = state.getX();
+            float y = state.getY();
+            float z = state.getZ();
+            prevX = currX = x;
+            prevY = currY = y;
+            prevZ = currZ = z;
+            needsResync = false;
+        }
+
         // ─── 1. Копим реальное время кадра ─────────────────────
         accumulator += tpf;
         if (accumulator > MAX_FRAME_TIME) {
-            accumulator = MAX_FRAME_TIME;   // защита от спирали при лагах
+            accumulator = MAX_FRAME_TIME;
         }
 
-        // ─── 2. Тики симуляции ФИКСИРОВАННЫМ шагом ─────────────
+        // ─── 2. Тики симуляции ─────────────────────────────────
         while (accumulator >= Simulation.TICK_DURATION) {
             simulateTick();
             accumulator -= Simulation.TICK_DURATION;
         }
 
-        // ─── 3. Рендер КАЖДЫЙ кадр: интерполяция между тиками ──
+        // ─── 3. Рендер с интерполяцией ─────────────────────────
         float alpha = accumulator / Simulation.TICK_DURATION;
         float renderX = prevX + (currX - prevX) * alpha;
         float renderY = prevY + (currY - prevY) * alpha;
