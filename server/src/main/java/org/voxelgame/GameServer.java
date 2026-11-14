@@ -1,6 +1,8 @@
 package org.voxelgame;
 
+import org.voxelgame.broadcasters.StateBroadcaster;
 import org.voxelgame.handlers.MovementHandler;
+import org.voxelgame.broadcasters.PlayersUpdateBroadcaster;  // ← НОВОЕ
 import org.voxelgame.handlers.SessionHandler;
 import org.voxelgame.net.PacketRouter;
 import org.voxelgame.net.PacketType;
@@ -32,6 +34,8 @@ public class GameServer {
     private final Map<String, InetSocketAddress> playerToSession = new ConcurrentHashMap<>();
     private final UdpTransport transport;
     private final PacketRouter router;
+    private final StateBroadcaster stateBroadcaster;
+    private final PlayersUpdateBroadcaster playersUpdateBroadcaster;// ← НОВОЕ
     private volatile boolean running = true;
 
     public GameServer(WorldConfig config, int seed) throws IOException {
@@ -43,7 +47,9 @@ public class GameServer {
         MovementHandler movementHandler = new MovementHandler(this);
         this.router = new PacketRouter(sessionHandler, movementHandler);
 
-        // TODO: добавить MovementHandler, BlockHandler в router
+        // ← НОВОЕ: создаём хендлер рассылки
+        this.stateBroadcaster = new StateBroadcaster(this, transport);
+        this.playersUpdateBroadcaster = new PlayersUpdateBroadcaster(this, transport);
     }
 
     public ServerPlayerController addPlayer(String id, float x, float y, float z) {
@@ -59,30 +65,19 @@ public class GameServer {
         if (c != null) c.enqueueCommand(cmd);
     }
 
-    /** Один игровой тик: разбор пакетов + физика всех игроков. */
+    /** Один игровой тик: разбор пакетов + физика всех игроков + рассылка состояний. */
     public void tick(float tpf) {
-        // Разбор пакетов перед физикой
+        // 1. Разбор входящих пакетов
         router.dispatch(transport.getIncoming());
 
-        // Физика всех игроков
+        // 2. Физика всех игроков
         for (ServerPlayerController c : players.values()) {
             c.processPendingCommands(tpf);
         }
 
-        // ← НОВОЕ: рассылка состояния каждому игроку
-        for (Map.Entry<String, ServerPlayerController> entry : players.entrySet()) {
-            String playerId = entry.getKey();
-            ServerPlayerController ctrl = entry.getValue();
-            InetSocketAddress addr = getSessionAddress(playerId);
-            if (addr == null) continue;   // ещё не подключён
-
-            try {
-                StatePacket packet = StateMapper.toPacket(ctrl.getState(), ctrl.getLastAckedCmd());
-                transport.send(PacketType.STATE, packet.toByteArray(), addr);
-            } catch (IOException e) {
-                LOG.warning("Failed to send STATE to " + playerId + ": " + e.getMessage());
-            }
-        }
+        // 3. Рассылка исходящих пакетов
+        stateBroadcaster.broadcastToAll();
+        playersUpdateBroadcaster.broadcastPositions();
     }
 
     /** Реальный цикл сервера (фиксированный тикрейт). */
@@ -97,21 +92,18 @@ public class GameServer {
             float elapsed = (now - lastTick) / 1_000_000_000f;
             lastTick = now;
 
-            // Защита от спирали
             if (elapsed > MAX_FRAME_TIME) {
                 elapsed = MAX_FRAME_TIME;
             }
 
             accumulator += elapsed;
 
-            // Фиксированные тики
             while (accumulator >= Simulation.TICK_DURATION) {
                 tick(Simulation.TICK_DURATION);
                 tickCount++;
                 accumulator -= Simulation.TICK_DURATION;
             }
 
-            // Heartbeat раз в секунду
             if ((now - lastHeartbeat) >= 1_000_000_000L) {
                 lastHeartbeat = now;
                 System.out.printf("[heartbeat] alive, ticks=%d, players=%d%n",
@@ -142,7 +134,6 @@ public class GameServer {
         return id != null ? players.get(id) : null;
     }
 
-    // Новый метод
     public InetSocketAddress getSessionAddress(String playerId) {
         return playerToSession.get(playerId);
     }
@@ -151,16 +142,12 @@ public class GameServer {
     public Map<String, ServerPlayerController> getPlayers() { return players; }
     public UdpTransport getTransport() { return transport; }
 
-    // ─── Запуск сервера с сетью ────────────────────────────────
     public static void main(String[] args) {
         try {
             GameServer server = new GameServer(WorldConfig.overworld(), SEED);
             System.out.println("Server started on port " + PORT + ", seed=" + SEED);
             System.out.println("Waiting for client connections...");
-
-            // Запуск с сетью (блокирующий)
             server.run();
-
         } catch (IOException e) {
             System.err.println("Failed to start server: " + e.getMessage());
             e.printStackTrace();

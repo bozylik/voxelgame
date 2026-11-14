@@ -12,6 +12,7 @@ import com.jme3.texture.Texture;
 import org.voxelgame.player.Player;
 import org.voxelgame.player.ClientPlayerController;
 import org.voxelgame.player.PlayerState;
+import org.voxelgame.player.RemotePlayerManager;
 import org.voxelgame.world.ClientWorldManager;
 import org.voxelgame.net.GameSession;
 import org.voxelgame.net.RemoteGameSession;
@@ -25,19 +26,27 @@ public class Main extends SimpleApplication {
     private ClientPlayerController playerController;
     private ClientWorldManager worldManager;
     private RemoteGameSession session;  // ← новое поле
+    private RemotePlayerManager playerManager;
 
     public static void main(String[] args) {
         Main app = new Main();
         AppSettings settings = new AppSettings(true);
+
+        // Оконный режим
+        settings.setFullscreen(false);           // ← оконный режим
+        settings.setResolution(1280, 720);       // ← меньше, чем 1920x1080
+        settings.setResizable(true);             // ← можно изменять размер
         settings.setVSync(false);
         settings.setFrameRate(-1);
-        settings.setResolution(1920, 1080);
+        settings.setTitle("Voxel Game");         // ← заголовок окна
+
         app.setSettings(settings);
+        app.setShowSettings(false);              // ← не показывать диалог настроек
         app.start();
     }
-
     @Override
     public void simpleInitApp() {
+        setPauseOnLostFocus(false);
         // ─── Камера ────────────────────────────────────────────
         float aspect = (float) cam.getWidth() / cam.getHeight();
         cam.setFrustumPerspective(70f, aspect, 0.05f, 1000f);
@@ -74,9 +83,13 @@ public class Main extends SimpleApplication {
         playerVisual = new Player(assetManager, playerState);
         rootNode.attachChild(playerVisual.getNode());
 
-        // ─── Сетевая сессия (вместо локальной) ─────────────────
+        // ─── Сетевая сессия ─────────────────────────────────────
         try {
             session = new RemoteGameSession(playerState, worldManager, "127.0.0.1", 7777);
+
+            // ✅ ИСПРАВЛЕНО: присваиваем полю класса, а не создаём локальную переменную
+            playerManager = new RemotePlayerManager(rootNode, assetManager);
+            session.setPlayerManager(playerManager);
         } catch (IOException e) {
             System.err.println("Failed to connect to server: " + e.getMessage());
             stop();
@@ -95,6 +108,10 @@ public class Main extends SimpleApplication {
             playerController.update(tpf, cam);
         }
         worldManager.update(cam.getLocation());
+
+        if (playerManager != null) {
+            playerManager.update(tpf);
+        }
     }
 
     @Override

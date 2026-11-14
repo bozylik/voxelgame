@@ -10,7 +10,8 @@ public enum PacketType {
     INPUT(2),          // клиент → сервер: InputCommandPacket
     STATE(3),          // сервер → клиент: StatePacket
     BLOCK_CHANGED(4),  // сервер → все: BlockChangedPacket
-    CHUNK(5);          // сервер → клиент: ChunkPacket
+    CHUNK(5),          // сервер → клиент: ChunkPacket
+    PLAYERS_UPDATE(6);  // сервер → клиент: позиции других игроков
 
     private final int code;
 

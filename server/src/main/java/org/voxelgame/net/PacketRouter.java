@@ -32,6 +32,7 @@ public class PacketRouter {
                     case HELLO_ACK:
                     case STATE:
                     case BLOCK_CHANGED:
+                    case PLAYERS_UPDATE:
                     case CHUNK:
                         LOG.warning("Server received " + env.type + " (unexpected)");
                         break;

@@ -7,9 +7,11 @@ import org.voxelgame.net.proto.StateMapper;
 import org.voxelgame.player.InputCommand;
 import org.voxelgame.player.PlayerPhysics;
 import org.voxelgame.player.PlayerState;
+import org.voxelgame.player.RemotePlayerManager;
 import org.voxelgame.proto.InputCommandPacket;
 import org.voxelgame.proto.StatePacket;
 import org.voxelgame.world.WorldManager;
+import org.voxelgame.proto.PlayersUpdatePacket;
 
 import java.io.IOException;
 import java.net.DatagramPacket;
@@ -46,6 +48,7 @@ public class RemoteGameSession implements GameSession {
     private volatile boolean running = true;
     private volatile Runnable onReconciliation;
 
+    private RemotePlayerManager playerManager;
     // ─── НОВОЕ: буфер для prediction/reconciliation ─────────────
     private final Queue<InputCommand> pendingInputs = new LinkedList<>();
 
@@ -125,6 +128,12 @@ public class RemoteGameSession implements GameSession {
                         System.arraycopy(buf, 1, body, 0, body.length);
                         handleState(body);
                     }
+
+                    if (type == PacketType.PLAYERS_UPDATE.getCode()) {
+                        byte[] body = new byte[packet.getLength() - 1];
+                        System.arraycopy(buf, 1, body, 0, body.length);
+                        handlePlayersUpdate(body);
+                    }
                 } catch (IOException e) {
                     if (running) {
                         LOG.warning("Receive error: " + e.getMessage());
@@ -148,6 +157,11 @@ public class RemoteGameSession implements GameSession {
             StatePacket packet = StatePacket.parseFrom(body);
             int ackedId = packet.getSequenceId();
 
+            // ← НОВОЕ: запоминаем локальную позицию ДО отката
+            float localX = state.getX();
+            float localY = state.getY();
+            float localZ = state.getZ();
+
             // 1. Удаляем подтверждённые команды
             while (!pendingInputs.isEmpty() &&
                     pendingInputs.peek().sequenceId <= ackedId) {
@@ -162,10 +176,19 @@ public class RemoteGameSession implements GameSession {
                 PlayerPhysics.step(state, cmd, world);
             }
 
-            // ← НОВОЕ: уведомляем контроллер, что state изменился
-            Runnable cb = onReconciliation;
-            if (cb != null) {
-                cb.run();
+            // ← НОВОЕ: проверяем, есть ли реальное расхождение
+            float dx = state.getX() - localX;
+            float dy = state.getY() - localY;
+            float dz = state.getZ() - localZ;
+            float distSq = dx * dx + dy * dy + dz * dz;
+
+            // Порог: 0.01 блока. Если расхождение больше — нужна синхронизация
+            float threshold = 0.01f;
+            if (distSq > threshold * threshold) {
+                Runnable cb = onReconciliation;
+                if (cb != null) {
+                    cb.run();
+                }
             }
 
         } catch (InvalidProtocolBufferException e) {
@@ -204,6 +227,21 @@ public class RemoteGameSession implements GameSession {
         }
     }
 
+    private void handlePlayersUpdate(byte[] body) {
+        try {
+            // ⚠️ Архитектурный долг: RemoteGameSession работает с protobuf напрямую.
+            // В идеале нужно создать клиентский маппер PlayersUpdateMapper,
+            // который конвертирует PlayersUpdatePacket → List<RemotePlayerData>,
+            // и передавать в RemotePlayerManager уже игровые объекты, а не protobuf.
+            PlayersUpdatePacket packet = PlayersUpdatePacket.parseFrom(body);
+            if (playerManager != null) {
+                playerManager.updateFromPacket(packet);
+            }
+        } catch (InvalidProtocolBufferException e) {
+            LOG.warning("Failed to parse PLAYERS_UPDATE: " + e.getMessage());
+        }
+    }
+
     @Override
     public void sendBreakRequest(int x, int y, int z) {
         // TODO: реализовать позже (BlockHandler на сервере)
@@ -228,5 +266,9 @@ public class RemoteGameSession implements GameSession {
 
     public void setOnReconciliation(Runnable callback) {
         this.onReconciliation = callback;
+    }
+
+    public void setPlayerManager(RemotePlayerManager manager) {
+        this.playerManager = manager;
     }
 }
