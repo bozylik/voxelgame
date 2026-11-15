@@ -120,6 +120,9 @@ public class Main extends SimpleApplication {
 
     @Override
     public void destroy() {
+        if (worldManager != null) {
+            worldManager.cleanup();
+        }
         if (session != null) {
             session.disconnect();
         }

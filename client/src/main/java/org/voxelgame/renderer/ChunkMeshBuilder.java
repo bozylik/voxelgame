@@ -22,6 +22,17 @@ import java.util.Map;
  */
 public class ChunkMeshBuilder {
 
+    private static final ThreadLocal<ChunkMeshBuilder> THREAD_LOCAL_BUILDER =
+            ThreadLocal.withInitial(ChunkMeshBuilder::new);
+
+    /**
+     * Возвращает изолированный экземпляр билдера для текущего потока (Thread-Local).
+     * Позволяет безопасно строить меши параллельно в пуле потоков без блокировок.
+     */
+    public static ChunkMeshBuilder threadLocal() {
+        return THREAD_LOCAL_BUILDER.get();
+    }
+
     /** Buffer for raw vertex coordinates. */
     private final List<Vector3f> vertices = new ArrayList<>();
 
@@ -35,16 +46,15 @@ public class ChunkMeshBuilder {
     private final List<Float> normals = new ArrayList<>();
 
     /**
-     * Constructs an optimized 3D mesh for the provided chunk data.
-     * Iterates through the chunk volume and applies face culling before generating geometry.
+     * Генерирует 3D-меш (com.jme3.scene.Mesh) для чанка.
+     * Метод потокобезопасен при вызове на изолированном экземпляре (например, полученном через threadLocal()).
+     * Не производит вызовов к OpenGL-контексту.
      *
-     * @param chunk    The chunk data container.
-     * @param material The material to apply to the generated chunk mesh.
-     * @return A {@link Node} containing the rendered chunk geometry, ready for scene attachment.
+     * @param chunk       Контейнер данных чанка.
+     * @param worldChunks Карта чанков мира для отсечения невидимых граней на стыках.
+     * @return Построенный {@link Mesh} или {@code null}, если чанк пустой (только воздух).
      */
-    public Node buildMesh(Chunk chunk, Material material, Map<String, Chunk> worldChunks) {
-        Node chunkNode = new Node("ChunkNode_" + chunk.getPosition());
-
+    public Mesh generateMesh(Chunk chunk, Map<String, Chunk> worldChunks) {
         vertices.clear();
         indices.clear();
         texCords.clear();
@@ -81,7 +91,7 @@ public class ChunkMeshBuilder {
         }
 
         if (vertices.isEmpty()) {
-            return chunkNode;
+            return null;
         }
 
         Mesh mesh = new Mesh();
@@ -98,11 +108,26 @@ public class ChunkMeshBuilder {
         mesh.setBuffer(Type.Normal, 3, BufferUtils.createFloatBuffer(normalsArray));
 
         mesh.updateBound();
+        return mesh;
+    }
 
-        Geometry chunkGeometry = new Geometry("ChunkGeo", mesh);
-        chunkGeometry.setMaterial(material);
+    /**
+     * Constructs an optimized 3D mesh for the provided chunk data and wraps it in a scene Node.
+     *
+     * @param chunk       The chunk data container.
+     * @param material    The material to apply to the generated chunk mesh.
+     * @param worldChunks World chunk map for edge face culling.
+     * @return A {@link Node} containing the rendered chunk geometry, ready for scene attachment.
+     */
+    public Node buildMesh(Chunk chunk, Material material, Map<String, Chunk> worldChunks) {
+        Node chunkNode = new Node("ChunkNode_" + chunk.getPosition());
+        Mesh mesh = generateMesh(chunk, worldChunks);
 
-        chunkNode.attachChild(chunkGeometry);
+        if (mesh != null) {
+            Geometry chunkGeometry = new Geometry("ChunkGeo", mesh);
+            chunkGeometry.setMaterial(material);
+            chunkNode.attachChild(chunkGeometry);
+        }
 
         chunkNode.setLocalTranslation(
                 chunk.getPosition().x * Chunk.SIZE,
