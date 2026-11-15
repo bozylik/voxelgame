@@ -2,12 +2,15 @@ package org.voxelgame.net;
 
 import com.google.protobuf.InvalidProtocolBufferException;
 import org.voxelgame.Simulation;
+import org.voxelgame.blocks.Blocks;
 import org.voxelgame.net.proto.CommandMapper;
 import org.voxelgame.net.proto.StateMapper;
 import org.voxelgame.player.InputCommand;
 import org.voxelgame.player.PlayerPhysics;
 import org.voxelgame.player.PlayerState;
 import org.voxelgame.player.RemotePlayerManager;
+import org.voxelgame.proto.BlockChangedPacket;
+import org.voxelgame.proto.BreakBlockPacket;
 import org.voxelgame.proto.InputCommandPacket;
 import org.voxelgame.proto.StatePacket;
 import org.voxelgame.world.WorldManager;
@@ -21,6 +24,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.LinkedList;
 import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.logging.Logger;
 
 /**
@@ -48,9 +52,13 @@ public class RemoteGameSession implements GameSession {
     private volatile boolean running = true;
     private volatile Runnable onReconciliation;
 
+    public record BlockChange(int x, int y, int z, short blockType) {}
+
     private RemotePlayerManager playerManager;
-    // ─── НОВОЕ: буфер для prediction/reconciliation ─────────────
-    private final Queue<InputCommand> pendingInputs = new LinkedList<>();
+    // ─── Потокобезопасные буферы для prediction/reconciliation ───
+    private final Queue<InputCommand> pendingInputs = new ConcurrentLinkedQueue<>();
+    private final Queue<BlockChange> pendingBlockChanges = new ConcurrentLinkedQueue<>();
+    private volatile StatePacket pendingStatePacket;
 
     public RemoteGameSession(PlayerState state, WorldManager world, String host, int port) throws IOException {
         this.state = state;
@@ -73,7 +81,7 @@ public class RemoteGameSession implements GameSession {
         LOG.info("Sent HELLO to " + serverAddress);
 
         // Ждём HELLO_ACK (с таймаутом 3 сек), игнорируя другие пакеты
-        byte[] buf = new byte[512];
+        byte[] buf = new byte[1024];
         socket.setSoTimeout(3000);
 
         try {
@@ -113,26 +121,38 @@ public class RemoteGameSession implements GameSession {
         }
     }
 
-    /** Поток приёма STATE от сервера. */
+    /** Поток приёма сетевых пакетов от сервера. */
     private void startReceiver() {
         receiverThread = new Thread(() -> {
-            byte[] buf = new byte[512];
+            byte[] buf = new byte[4096];
             while (running) {
                 try {
                     DatagramPacket packet = new DatagramPacket(buf, buf.length);
                     socket.receive(packet);
 
+                    if (packet.getLength() < 1) continue;
+
                     int type = buf[0] & 0xFF;
                     if (type == PacketType.STATE.getCode()) {
                         byte[] body = new byte[packet.getLength() - 1];
                         System.arraycopy(buf, 1, body, 0, body.length);
-                        handleState(body);
+                        try {
+                            pendingStatePacket = StatePacket.parseFrom(body);
+                        } catch (InvalidProtocolBufferException e) {
+                            LOG.warning("Failed to parse STATE: " + e.getMessage());
+                        }
                     }
 
                     if (type == PacketType.PLAYERS_UPDATE.getCode()) {
                         byte[] body = new byte[packet.getLength() - 1];
                         System.arraycopy(buf, 1, body, 0, body.length);
                         handlePlayersUpdate(body);
+                    }
+
+                    if (type == PacketType.BLOCK_CHANGED.getCode()) {
+                        byte[] body = new byte[packet.getLength() - 1];
+                        System.arraycopy(buf, 1, body, 0, body.length);
+                        handleBlockChanged(body);
                     }
                 } catch (IOException e) {
                     if (running) {
@@ -146,53 +166,45 @@ public class RemoteGameSession implements GameSession {
     }
 
     /**
-     * НОВОЕ: Reconciliation + Replay.
+     * Потокобезопасная сверка в главном потоке: Reconciliation + Replay.
      *
      * 1. Удаляем подтверждённые команды из буфера.
-     * 2. Применяем серверное состояние (откат).
-     * 3. Переигрываем оставшиеся команды (replay).
+     * 2. Проверяем replay на отдельном testState, не дёргая локальную физику, если всё сходится.
+     * 3. Корректируем только при реальном расхождении (> 5 см).
      */
-    private void handleState(byte[] body) {
-        try {
-            StatePacket packet = StatePacket.parseFrom(body);
-            int ackedId = packet.getSequenceId();
+    private void reconcile(StatePacket packet) {
+        int ackedId = packet.getSequenceId();
 
-            // ← НОВОЕ: запоминаем локальную позицию ДО отката
-            float localX = state.getX();
-            float localY = state.getY();
-            float localZ = state.getZ();
+        // 1. Удаляем подтверждённые команды
+        while (!pendingInputs.isEmpty() && pendingInputs.peek().sequenceId <= ackedId) {
+            pendingInputs.poll();
+        }
 
-            // 1. Удаляем подтверждённые команды
-            while (!pendingInputs.isEmpty() &&
-                    pendingInputs.peek().sequenceId <= ackedId) {
-                pendingInputs.poll();
+        // 2. Симулируем replay на отдельном объекте, чтобы не нарушать плавность при совпадении
+        PlayerState testState = new PlayerState();
+        StateMapper.applyTo(packet, testState);
+
+        for (InputCommand cmd : pendingInputs) {
+            PlayerPhysics.step(testState, cmd, world);
+        }
+
+        // 3. Проверяем реальное расхождение
+        float dx = testState.getX() - state.getX();
+        float dy = testState.getY() - state.getY();
+        float dz = testState.getZ() - state.getZ();
+        float distSq = dx * dx + dy * dy + dz * dz;
+
+        // Порог: 0.05 блока (5 см). В пределах микропогрешности локальное состояние не трогаем!
+        float threshold = 0.05f;
+        if (distSq > threshold * threshold) {
+            state.setPosition(testState.getX(), testState.getY(), testState.getZ());
+            state.setVelocity(testState.getVx(), testState.getVy(), testState.getVz());
+            state.setOnGround(testState.isOnGround());
+
+            Runnable cb = onReconciliation;
+            if (cb != null) {
+                cb.run();
             }
-
-            // 2. Откат к серверному состоянию
-            StateMapper.applyTo(packet, state);
-
-            // 3. Replay оставшихся команд
-            for (InputCommand cmd : pendingInputs) {
-                PlayerPhysics.step(state, cmd, world);
-            }
-
-            // ← НОВОЕ: проверяем, есть ли реальное расхождение
-            float dx = state.getX() - localX;
-            float dy = state.getY() - localY;
-            float dz = state.getZ() - localZ;
-            float distSq = dx * dx + dy * dy + dz * dz;
-
-            // Порог: 0.01 блока. Если расхождение больше — нужна синхронизация
-            float threshold = 0.01f;
-            if (distSq > threshold * threshold) {
-                Runnable cb = onReconciliation;
-                if (cb != null) {
-                    cb.run();
-                }
-            }
-
-        } catch (InvalidProtocolBufferException e) {
-            LOG.warning("Failed to parse STATE: " + e.getMessage());
         }
     }
 
@@ -242,10 +254,60 @@ public class RemoteGameSession implements GameSession {
         }
     }
 
+    private void handleBlockChanged(byte[] body) {
+        try {
+            BlockChangedPacket packet = BlockChangedPacket.parseFrom(body);
+            pendingBlockChanges.add(new BlockChange(
+                    packet.getX(),
+                    packet.getY(),
+                    packet.getZ(),
+                    (short) packet.getBlockType()
+            ));
+        } catch (InvalidProtocolBufferException e) {
+            LOG.warning("Failed to parse BLOCK_CHANGED: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public void update(float tpf) {
+        // 1. Применяем сетевые изменения блоков
+        BlockChange change;
+        while ((change = pendingBlockChanges.poll()) != null) {
+            if (world.getBlock(change.x(), change.y(), change.z()) != change.blockType()) {
+                world.setBlock(change.x(), change.y(), change.z(), change.blockType());
+            }
+        }
+
+        // 2. Сверка состояния с сервером (Reconciliation) в главном потоке
+        StatePacket statePacket = pendingStatePacket;
+        if (statePacket != null) {
+            pendingStatePacket = null;
+            reconcile(statePacket);
+        }
+    }
+
     @Override
     public void sendBreakRequest(int x, int y, int z) {
-        // TODO: реализовать позже (BlockHandler на сервере)
-        LOG.info("sendBreakRequest not implemented yet: " + x + "," + y + "," + z);
+        // 1. Клиентское предсказание (Client-side Prediction):
+        // немедленно скрываем блок на экране игрока
+        world.setBlock(x, y, z, Blocks.AIR);
+
+        // 2. Отправка намерения на сервер
+        try {
+            BreakBlockPacket packet = BreakBlockPacket.newBuilder()
+                    .setX(x)
+                    .setY(y)
+                    .setZ(z)
+                    .build();
+            byte[] body = packet.toByteArray();
+            byte[] full = new byte[1 + body.length];
+            full[0] = (byte) PacketType.BREAK_BLOCK.getCode();
+            System.arraycopy(body, 0, full, 1, body.length);
+
+            socket.send(new DatagramPacket(full, full.length, serverAddress));
+        } catch (IOException e) {
+            LOG.warning("Failed to send BREAK_BLOCK: " + e.getMessage());
+        }
     }
 
     public void disconnect() {

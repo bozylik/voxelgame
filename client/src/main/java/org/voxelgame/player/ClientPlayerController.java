@@ -83,14 +83,18 @@ public class ClientPlayerController {
     public void update(float tpf, Camera cam) {
         this.cam = cam;
 
-        // ← НОВОЕ: если произошёл откат/реплей, подхватываем новую позицию
+        // Если произошёл откат/реплей, смещаем интерполяционные позиции на дельту
+        // с сохранением вектора движения (чтобы не замирать с нулевой скоростью)
         if (needsResync) {
-            float x = state.getX();
-            float y = state.getY();
-            float z = state.getZ();
-            prevX = currX = x;
-            prevY = currY = y;
-            prevZ = currZ = z;
+            float dx = state.getX() - currX;
+            float dy = state.getY() - currY;
+            float dz = state.getZ() - currZ;
+            prevX += dx;
+            currX += dx;
+            prevY += dy;
+            currY += dy;
+            prevZ += dz;
+            currZ += dz;
             needsResync = false;
         }
 

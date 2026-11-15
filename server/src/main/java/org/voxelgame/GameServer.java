@@ -1,6 +1,7 @@
 package org.voxelgame;
 
 import org.voxelgame.broadcasters.StateBroadcaster;
+import org.voxelgame.handlers.BlockHandler;
 import org.voxelgame.handlers.MovementHandler;
 import org.voxelgame.broadcasters.PlayersUpdateBroadcaster;  // ← НОВОЕ
 import org.voxelgame.handlers.SessionHandler;
@@ -11,6 +12,7 @@ import org.voxelgame.net.proto.StateMapper;
 import org.voxelgame.player.InputCommand;
 import org.voxelgame.player.PlayerState;
 import org.voxelgame.player.ServerPlayerController;
+import org.voxelgame.proto.BlockChangedPacket;
 import org.voxelgame.proto.StatePacket;
 import org.voxelgame.world.ServerWorldManager;
 import org.voxelgame.world.WorldConfig;
@@ -39,13 +41,19 @@ public class GameServer {
     private volatile boolean running = true;
 
     public GameServer(WorldConfig config, int seed) throws IOException {
+        this(config, seed, PORT);
+    }
+
+    public GameServer(WorldConfig config, int seed, int port) throws IOException {
         this.world = new ServerWorldManager(config, seed);
-        this.transport = new UdpTransport(PORT);
+        this.world.setBlockChangeListener(this::broadcastBlockChanged);
+        this.transport = new UdpTransport(port);
 
         float spawnY = world.getHighestBlockY(8.5f, 8.5f) + 2f;
         SessionHandler sessionHandler = new SessionHandler(this, transport, seed, 8.5f, spawnY, 8.5f);
         MovementHandler movementHandler = new MovementHandler(this);
-        this.router = new PacketRouter(sessionHandler, movementHandler);
+        BlockHandler blockHandler = new BlockHandler(this);
+        this.router = new PacketRouter(sessionHandler, movementHandler, blockHandler);
 
         // ← НОВОЕ: создаём хендлер рассылки
         this.stateBroadcaster = new StateBroadcaster(this, transport);
@@ -140,7 +148,39 @@ public class GameServer {
 
     public ServerWorldManager getWorld() { return world; }
     public Map<String, ServerPlayerController> getPlayers() { return players; }
+    public ServerPlayerController getPlayer(String id) { return players.get(id); }
     public UdpTransport getTransport() { return transport; }
+
+    public void broadcastBlockChanged(int x, int y, int z, short blockType) {
+        BlockChangedPacket packet = BlockChangedPacket.newBuilder()
+                .setX(x)
+                .setY(y)
+                .setZ(z)
+                .setBlockType(blockType)
+                .build();
+        byte[] body = packet.toByteArray();
+        for (InetSocketAddress addr : sessionToPlayer.keySet()) {
+            try {
+                transport.send(PacketType.BLOCK_CHANGED, body, addr);
+            } catch (IOException e) {
+                LOG.warning("Failed to send BLOCK_CHANGED to " + addr + ": " + e.getMessage());
+            }
+        }
+    }
+
+    public void sendBlockChanged(InetSocketAddress destination, int x, int y, int z, short blockType) {
+        BlockChangedPacket packet = BlockChangedPacket.newBuilder()
+                .setX(x)
+                .setY(y)
+                .setZ(z)
+                .setBlockType(blockType)
+                .build();
+        try {
+            transport.send(PacketType.BLOCK_CHANGED, packet.toByteArray(), destination);
+        } catch (IOException e) {
+            LOG.warning("Failed to send BLOCK_CHANGED to " + destination + ": " + e.getMessage());
+        }
+    }
 
     public static void main(String[] args) {
         try {

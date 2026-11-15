@@ -1,5 +1,6 @@
 package org.voxelgame.net;
 
+import org.voxelgame.handlers.BlockHandler;
 import org.voxelgame.handlers.MovementHandler;
 import org.voxelgame.handlers.SessionHandler;
 
@@ -12,10 +13,12 @@ public class PacketRouter {
 
     private final SessionHandler sessionHandler;
     private final MovementHandler movementHandler;
+    private final BlockHandler blockHandler;
 
-    public PacketRouter(SessionHandler sessionHandler, MovementHandler movementHandler) {
+    public PacketRouter(SessionHandler sessionHandler, MovementHandler movementHandler, BlockHandler blockHandler) {
         this.sessionHandler = sessionHandler;
         this.movementHandler = movementHandler;
+        this.blockHandler = blockHandler;
     }
 
     public void dispatch(Queue<PacketEnvelope> incoming) {
@@ -28,6 +31,9 @@ public class PacketRouter {
                         break;
                     case INPUT:
                         movementHandler.handleInput(env);
+                        break;
+                    case BREAK_BLOCK:
+                        blockHandler.handleBreak(env);
                         break;
                     case HELLO_ACK:
                     case STATE:

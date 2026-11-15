@@ -1,6 +1,7 @@
 package org.voxelgame.player;
 
 import com.jme3.math.FastMath;
+import org.voxelgame.Simulation;
 import org.voxelgame.world.WorldManager;
 
 import java.util.Queue;
@@ -18,6 +19,9 @@ public class ServerPlayerController {
     // Позиция ДО шага — для античита по фактическому перемещению.
     private float prevX, prevY, prevZ;
 
+    // Счётчик тиков без команд (защита от ложной холостой физики при кратковременном сетевом джиттере)
+    private int emptyTicks = 0;
+
     public ServerPlayerController(PlayerState state, WorldManager world) {
         this.state = state;
         this.world = world;
@@ -30,35 +34,43 @@ public class ServerPlayerController {
 
     /** Обрабатывает ввод за один игровой тик. */
     public void processPendingCommands(float tpf) {
-        // Дренируем очередь: level — из свежайшей, edge (jump) — как ИЛИ по всей пачке.
-        InputCommand latest = null;
-        boolean jumpSeen = false;              // ← NEW: sticky edge
+        int processed = 0;
+        int maxCommandsPerTick = 10;
         InputCommand cmd;
 
         while ((cmd = commandQueue.poll()) != null) {
-            if (cmd.jump) jumpSeen = true;     // ← NEW: запоминаем, даже если команду отбросим
-            latest = cmd;
+            cmd.tpf = Simulation.TICK_DURATION;
+            prevX = state.getX();
+            prevY = state.getY();
+            prevZ = state.getZ();
+
+            PlayerPhysics.step(state, cmd, world);
+            lastAckedCmd = cmd.sequenceId;
+            validateState(cmd.tpf);
+
+            processed++;
+            if (processed >= maxCommandsPerTick) {
+                // Если накопился слишком большой хвост, сбрасываем остаток во избежание лавины
+                commandQueue.clear();
+                break;
+            }
         }
 
-        boolean hadCommand = (latest != null);
-        if (!hadCommand) {
-            latest = new InputCommand();       // холостой ввод — гравитация работает
+        if (processed > 0) {
+            emptyTicks = 0;
+        } else {
+            emptyTicks++;
+            // Если команд нет долгое время (> 200мс / 4 тика), применяем холостую физику (гравитация/падение)
+            if (emptyTicks > 4) {
+                InputCommand idle = new InputCommand();
+                idle.tpf = tpf;
+                prevX = state.getX();
+                prevY = state.getY();
+                prevZ = state.getZ();
+                PlayerPhysics.step(state, idle, world);
+                validateState(tpf);
+            }
         }
-
-        latest.tpf = tpf;                      // серверный фиксированный tpf
-        if (jumpSeen) latest.jump = true;      // ← NEW: восстанавливаем edge
-
-        prevX = state.getX();
-        prevY = state.getY();
-        prevZ = state.getZ();
-
-        PlayerPhysics.step(state, latest, world);
-
-        if (hadCommand) {
-            lastAckedCmd = latest.sequenceId;  // ack только для реальной команды
-        }
-
-        validateState(tpf);
     }
 
     /** Античит: сервер — авторитет, проверяем фактическое перемещение. */

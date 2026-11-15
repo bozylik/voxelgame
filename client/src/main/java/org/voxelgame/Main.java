@@ -104,6 +104,9 @@ public class Main extends SimpleApplication {
 
     @Override
     public void simpleUpdate(float tpf) {
+        if (session != null) {
+            session.update(tpf);
+        }
         if (playerController != null) {
             playerController.update(tpf, cam);
         }

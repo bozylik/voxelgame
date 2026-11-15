@@ -11,6 +11,7 @@ public class ServerWorldManager implements WorldManager {
     private final TerrainGenerator generator;
     private final WorldConfig config;
     private final Map<String, Chunk> chunks = new HashMap<>();
+    private BlockChangeListener blockChangeListener;
 
     public ServerWorldManager(WorldConfig config, int seed) {
         this.config = config;
@@ -51,6 +52,10 @@ public class ServerWorldManager implements WorldManager {
         return chunk.getBlock(Math.floorMod(gx, Chunk.SIZE), gy, Math.floorMod(gz, Chunk.SIZE));
     }
 
+    public void setBlockChangeListener(BlockChangeListener listener) {
+        this.blockChangeListener = listener;
+    }
+
     @Override
     public void setBlock(int gx, int gy, int gz, short blockType) {
         if (gy < 0 || gy >= Chunk.HEIGHT) return;
@@ -58,8 +63,12 @@ public class ServerWorldManager implements WorldManager {
         int chunkZ = Math.floorDiv(gz, Chunk.SIZE);
         Chunk chunk = chunks.get(chunkX + "_" + chunkZ);
         if (chunk == null) return;
+        short current = chunk.getBlock(Math.floorMod(gx, Chunk.SIZE), gy, Math.floorMod(gz, Chunk.SIZE));
+        if (current == blockType) return;
         chunk.setBlock(Math.floorMod(gx, Chunk.SIZE), gy, Math.floorMod(gz, Chunk.SIZE), blockType);
-        // TODO(сеть): broadcast BlockChangedPacket всем клиентам
+        if (blockChangeListener != null) {
+            blockChangeListener.onBlockChanged(gx, gy, gz, blockType);
+        }
     }
 
     @Override

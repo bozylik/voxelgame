@@ -38,6 +38,13 @@ message BlockChangedPacket {
   int32 block_type = 4;   // short → int32 (protobuf не имеет uint16/int16)
 }
 
+// ─── Запрос на ломание блока (клиент → сервер) ─────────────────
+message BreakBlockPacket {
+  int32 x = 1;
+  int32 y = 2;
+  int32 z = 3;
+}
+
 // ─── Данные чанка (сервер → клиент при спавне/подгрузке) ──────
 message ChunkPacket {
   int32 chunk_x = 1;

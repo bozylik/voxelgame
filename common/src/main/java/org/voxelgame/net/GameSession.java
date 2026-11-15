@@ -23,4 +23,7 @@ public interface GameSession {
 
     /** Текущее локальное состояние игрока. */
     PlayerState getLocalState();
+
+    /** Обновление сессии в основном потоке клиента (например, применение сетевых изменений мира). */
+    default void update(float tpf) {}
 }
