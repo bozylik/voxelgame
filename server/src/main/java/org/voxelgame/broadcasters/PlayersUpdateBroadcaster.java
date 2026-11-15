@@ -1,6 +1,7 @@
 package org.voxelgame.broadcasters;
 
 import org.voxelgame.GameServer;
+import org.voxelgame.aoi.AoiManager;
 import org.voxelgame.net.PacketType;
 import org.voxelgame.net.UdpTransport;
 import org.voxelgame.player.PlayerState;
@@ -23,15 +24,21 @@ public class PlayersUpdateBroadcaster {
 
     private final GameServer server;
     private final UdpTransport transport;
+    private final AoiManager aoiManager;
 
     public PlayersUpdateBroadcaster(GameServer server, UdpTransport transport) {
+        this(server, transport, new AoiManager());
+    }
+
+    public PlayersUpdateBroadcaster(GameServer server, UdpTransport transport, AoiManager aoiManager) {
         this.server = server;
         this.transport = transport;
+        this.aoiManager = aoiManager != null ? aoiManager : new AoiManager();
     }
 
     /**
-     * Рассылает позиции всех игроков каждому подключённому клиенту.
-     * Каждый клиент получает позиции всех ДРУГИХ игроков (кроме себя).
+     * Рассылает позиции других игроков каждому подключённому клиенту
+     * с фильтрацией по зоне видимости (Area of Interest).
      */
     public void broadcastPositions() {
         Map<String, ServerPlayerController> players = server.getPlayers();
@@ -42,8 +49,9 @@ public class PlayersUpdateBroadcaster {
             if (addr == null) continue;
 
             try {
-                // Собираем позиции всех ДРУГИХ игроков
-                PlayersUpdatePacket packet = buildUpdatePacket(playerId, players);
+                ServerPlayerController observer = entry.getValue();
+                // Собираем позиции других игроков в пределах AOI
+                PlayersUpdatePacket packet = buildUpdatePacket(playerId, observer.getState(), players);
                 transport.send(PacketType.PLAYERS_UPDATE, packet.toByteArray(), addr);
             } catch (IOException e) {
                 LOG.warning("Failed to send PLAYERS_UPDATE to " + playerId + ": " + e.getMessage());
@@ -52,10 +60,11 @@ public class PlayersUpdateBroadcaster {
     }
 
     /**
-     * Строит пакет с позициями всех игроков, кроме указанного.
+     * Строит пакет с позициями игроков в пределах зоны интереса (AOI) наблюдателя.
      */
-    private PlayersUpdatePacket buildUpdatePacket(
+    public PlayersUpdatePacket buildUpdatePacket(
             String excludePlayerId,
+            PlayerState observerState,
             Map<String, ServerPlayerController> players
     ) {
         PlayersUpdatePacket.Builder builder = PlayersUpdatePacket.newBuilder();
@@ -64,6 +73,11 @@ public class PlayersUpdateBroadcaster {
             if (entry.getKey().equals(excludePlayerId)) continue;
 
             PlayerState s = entry.getValue().getState();
+            // Фильтрация по радиусу видимости (Area of Interest)
+            if (!aoiManager.isInterestedInPlayer(observerState, s)) {
+                continue;
+            }
+
             builder.addPlayers(PlayerPosition.newBuilder()
                     .setPlayerId(entry.getKey())
                     .setX(s.getX())

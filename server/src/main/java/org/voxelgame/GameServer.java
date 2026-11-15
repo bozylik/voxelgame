@@ -1,5 +1,6 @@
 package org.voxelgame;
 
+import org.voxelgame.aoi.AoiManager;
 import org.voxelgame.broadcasters.StateBroadcaster;
 import org.voxelgame.handlers.BlockHandler;
 import org.voxelgame.handlers.MovementHandler;
@@ -45,7 +46,8 @@ public class GameServer {
     private final UdpTransport transport;
     private final PacketRouter router;
     private final StateBroadcaster stateBroadcaster;
-    private final PlayersUpdateBroadcaster playersUpdateBroadcaster;// ← НОВОЕ
+    private final PlayersUpdateBroadcaster playersUpdateBroadcaster;
+    private final AoiManager aoiManager;
     private volatile boolean running = true;
 
     public GameServer(WorldConfig config, int seed) throws IOException {
@@ -61,9 +63,14 @@ public class GameServer {
     }
 
     public GameServer(WorldConfig config, int seed, int port, WorldStorage storage) throws IOException {
+        this(config, seed, port, storage, new AoiManager());
+    }
+
+    public GameServer(WorldConfig config, int seed, int port, WorldStorage storage, AoiManager aoiManager) throws IOException {
         this.world = new ServerWorldManager(config, seed, storage);
         this.world.setBlockChangeListener(this::broadcastBlockChanged);
         this.transport = new UdpTransport(port);
+        this.aoiManager = aoiManager != null ? aoiManager : new AoiManager();
 
         float spawnY = world.getHighestBlockY(8.5f, 8.5f) + 2f;
         SessionHandler sessionHandler = new SessionHandler(this, transport, seed, 8.5f, spawnY, 8.5f);
@@ -71,9 +78,8 @@ public class GameServer {
         BlockHandler blockHandler = new BlockHandler(this);
         this.router = new PacketRouter(this, sessionHandler, movementHandler, blockHandler);
 
-        // ← НОВОЕ: создаём хендлер рассылки
         this.stateBroadcaster = new StateBroadcaster(this, transport);
-        this.playersUpdateBroadcaster = new PlayersUpdateBroadcaster(this, transport);
+        this.playersUpdateBroadcaster = new PlayersUpdateBroadcaster(this, transport, this.aoiManager);
     }
 
     public ServerPlayerController addPlayer(String id, float x, float y, float z) {
@@ -228,6 +234,7 @@ public class GameServer {
     public Map<String, ServerPlayerController> getPlayers() { return players; }
     public ServerPlayerController getPlayer(String id) { return players.get(id); }
     public UdpTransport getTransport() { return transport; }
+    public AoiManager getAoiManager() { return aoiManager; }
 
     public void broadcastBlockChanged(int x, int y, int z, short blockType) {
         BlockChangedPacket packet = BlockChangedPacket.newBuilder()
@@ -237,7 +244,17 @@ public class GameServer {
                 .setBlockType(blockType)
                 .build();
         byte[] body = packet.toByteArray();
-        for (InetSocketAddress addr : sessionToPlayer.keySet()) {
+        for (Map.Entry<InetSocketAddress, String> entry : sessionToPlayer.entrySet()) {
+            InetSocketAddress addr = entry.getKey();
+            String playerId = entry.getValue();
+            ServerPlayerController ctrl = players.get(playerId);
+            if (ctrl == null) continue;
+
+            // Фильтрация событий блоков по зоне интереса (AOI)
+            if (!aoiManager.isInterestedInBlock(ctrl.getState(), x, y, z)) {
+                continue;
+            }
+
             try {
                 transport.send(PacketType.BLOCK_CHANGED, body, addr);
             } catch (IOException e) {
