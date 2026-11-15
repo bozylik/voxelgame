@@ -12,8 +12,10 @@ public enum PacketType {
     BLOCK_CHANGED(4),  // сервер → все: BlockChangedPacket
     CHUNK(5),          // сервер → клиент: ChunkPacket
     PLAYERS_UPDATE(6), // сервер → клиент: позиции других игроков
-    BREAK_BLOCK(7),    // клиент → сервер: BreakBlockPacket
-    DISCONNECT(8);     // клиент ↔ сервер: завершение сессии / выход
+    BREAK_BLOCK(7),          // клиент → сервер: BreakBlockPacket
+    DISCONNECT(8),           // клиент ↔ сервер: завершение сессии / выход
+    CHUNK_DELTA_REQUEST(9),  // клиент → сервер: запрос изменений для чанка
+    CHUNK_DELTA(10);         // сервер → клиент: ChunkDeltaPacket
 
     private final int code;
 

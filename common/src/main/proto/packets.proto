@@ -52,6 +52,27 @@ message ChunkPacket {
   bytes blocks = 3;       // RLE-сжатые данные блоков (свой формат внутри bytes)
 }
 
+// ─── Запрос дельты изменений чанка (клиент → сервер) ───────────
+message ChunkDeltaRequestPacket {
+  int32 chunk_x = 1;
+  int32 chunk_z = 2;
+}
+
+// ─── Изменение одного блока внутри чанка ───────────────────────
+message BlockDelta {
+  int32 local_x = 1;      // 0..15
+  int32 y = 2;            // 0..255
+  int32 local_z = 3;      // 0..15
+  int32 block_type = 4;
+}
+
+// ─── Дельта чанка: список изменённых блоков (сервер → клиент) ───
+message ChunkDeltaPacket {
+  int32 chunk_x = 1;
+  int32 chunk_z = 2;
+  repeated BlockDelta deltas = 3;
+}
+
 // ─── Позиция одного игрока ─────────────────────────────────────
 message PlayerPosition {
   string player_id = 1;

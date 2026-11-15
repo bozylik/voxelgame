@@ -9,6 +9,8 @@ import org.voxelgame.net.PacketEnvelope;
 import org.voxelgame.net.PacketType;
 import org.voxelgame.player.ServerPlayerController;
 import org.voxelgame.proto.BreakBlockPacket;
+import org.voxelgame.proto.ChunkDeltaPacket;
+import org.voxelgame.proto.ChunkDeltaRequestPacket;
 import org.voxelgame.world.WorldConfig;
 
 import java.io.IOException;
@@ -85,5 +87,54 @@ class BlockHandlerTest {
         // Повторная установка того же типа не вызывает слушатель
         server.getWorld().setBlock(8, 49, 8, (short) 2);
         assertEquals(1, count.get());
+    }
+
+    @Test
+    void testChunkDeltaRecordedAndRetrieved() {
+        // Чанк (1, 2): x от 16 до 31, z от 32 до 47
+        int gx = 17;
+        int gy = 64;
+        int gz = 33;
+        short newType = 5;
+
+        // До изменения дельт нет
+        assertNull(server.getWorld().getChunkDeltaPacket(1, 2));
+
+        // Модифицируем блок
+        server.getWorld().setBlock(gx, gy, gz, newType);
+
+        ChunkDeltaPacket packet = server.getWorld().getChunkDeltaPacket(1, 2);
+        assertNotNull(packet);
+        assertEquals(1, packet.getChunkX());
+        assertEquals(2, packet.getChunkZ());
+        assertEquals(1, packet.getDeltasCount());
+
+        var delta = packet.getDeltas(0);
+        assertEquals(1, delta.getLocalX());
+        assertEquals(64, delta.getY());
+        assertEquals(1, delta.getLocalZ());
+        assertEquals(newType, delta.getBlockType());
+    }
+
+    @Test
+    void testHandleChunkDeltaRequest() throws Exception {
+        // Модифицируем блок в чанке (0, 0)
+        server.getWorld().setBlock(2, 50, 3, (short) 7);
+
+        ChunkDeltaRequestPacket request = ChunkDeltaRequestPacket.newBuilder()
+                .setChunkX(0)
+                .setChunkZ(0)
+                .build();
+        PacketEnvelope env = new PacketEnvelope(PacketType.CHUNK_DELTA_REQUEST, request.toByteArray(), clientAddr);
+
+        assertDoesNotThrow(() -> handler.handleChunkDeltaRequest(env));
+
+        // Запрос дельт для неизмененного чанка тоже отрабатывает без ошибок
+        ChunkDeltaRequestPacket emptyReq = ChunkDeltaRequestPacket.newBuilder()
+                .setChunkX(99)
+                .setChunkZ(99)
+                .build();
+        PacketEnvelope emptyEnv = new PacketEnvelope(PacketType.CHUNK_DELTA_REQUEST, emptyReq.toByteArray(), clientAddr);
+        assertDoesNotThrow(() -> handler.handleChunkDeltaRequest(emptyEnv));
     }
 }

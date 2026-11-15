@@ -4,6 +4,9 @@ import com.jme3.material.Material;
 import com.jme3.math.Vector3f;
 import com.jme3.scene.Node;
 import org.voxelgame.blocks.Blocks;
+import org.voxelgame.net.GameSession;
+import org.voxelgame.proto.BlockDelta;
+import org.voxelgame.proto.ChunkDeltaPacket;
 import org.voxelgame.renderer.ChunkMeshBuilder;
 
 import java.util.HashMap;
@@ -15,6 +18,7 @@ public class ClientWorldManager implements WorldManager {
     private ChunkMeshBuilder renderer;
     private Node rootNode;
     private Material defaultMaterial;
+    private GameSession session;
     private final WorldConfig config = WorldConfig.overworld();
 
     // Дальность прорисовки (в чанках)
@@ -34,6 +38,10 @@ public class ClientWorldManager implements WorldManager {
         this.defaultMaterial = material;
         this.generator = new TerrainGenerator(1231123);
         this.renderer = new ChunkMeshBuilder();
+    }
+
+    public void setSession(GameSession session) {
+        this.session = session;
     }
 
     @Override
@@ -111,6 +119,37 @@ public class ClientWorldManager implements WorldManager {
         chunksMeshes.put(key, chunkMesh);
 
         rootNode.attachChild(chunkMesh);
+
+        // Запрашиваем с сервера дельту изменений для этого чанка
+        if (session != null) {
+            session.requestChunkDelta(chunkX, chunkZ);
+        }
+    }
+
+    /**
+     * Применяет дельту изменённых блоков к сгенерированному чанку
+     * и при наличии изменений перестраивает его меш.
+     */
+    public void applyChunkDelta(ChunkDeltaPacket deltaPacket) {
+        int chunkX = deltaPacket.getChunkX();
+        int chunkZ = deltaPacket.getChunkZ();
+        String key = chunkX + "_" + chunkZ;
+
+        Chunk chunk = chunksData.get(key);
+        if (chunk == null) return;
+
+        boolean changed = false;
+        for (BlockDelta delta : deltaPacket.getDeltasList()) {
+            short current = chunk.getBlock(delta.getLocalX(), delta.getY(), delta.getLocalZ());
+            if (current != (short) delta.getBlockType()) {
+                chunk.setBlock(delta.getLocalX(), delta.getY(), delta.getLocalZ(), (short) delta.getBlockType());
+                changed = true;
+            }
+        }
+
+        if (changed) {
+            rebuildChunkMesh(chunkX, chunkZ);
+        }
     }
 
     // TODO: КОМЕНТАРИЙ ДОБАВИТЬ, ЧТО ВОЗВРАЩАЕТ ИНДЕКС БЛОКА (НАИМЕНЬШУЮ КООРДИНАТУ)

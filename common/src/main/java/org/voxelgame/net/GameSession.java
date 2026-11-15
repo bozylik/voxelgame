@@ -26,4 +26,7 @@ public interface GameSession {
 
     /** Обновление сессии в основном потоке клиента (например, применение сетевых изменений мира). */
     default void update(float tpf) {}
+
+    /** Запрос изменений (дельты) для конкретного чанка. */
+    default void requestChunkDelta(int chunkX, int chunkZ) {}
 }

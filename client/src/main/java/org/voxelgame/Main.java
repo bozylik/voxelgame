@@ -86,6 +86,7 @@ public class Main extends SimpleApplication {
         // ─── Сетевая сессия ─────────────────────────────────────
         try {
             session = new RemoteGameSession(playerState, worldManager, "127.0.0.1", 7777);
+            worldManager.setSession(session);
 
             // ✅ ИСПРАВЛЕНО: присваиваем полю класса, а не создаём локальную переменную
             playerManager = new RemotePlayerManager(rootNode, assetManager);

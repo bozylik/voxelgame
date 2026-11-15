@@ -11,8 +11,11 @@ import org.voxelgame.player.PlayerState;
 import org.voxelgame.player.RemotePlayerManager;
 import org.voxelgame.proto.BlockChangedPacket;
 import org.voxelgame.proto.BreakBlockPacket;
+import org.voxelgame.proto.ChunkDeltaPacket;
+import org.voxelgame.proto.ChunkDeltaRequestPacket;
 import org.voxelgame.proto.InputCommandPacket;
 import org.voxelgame.proto.StatePacket;
+import org.voxelgame.world.ClientWorldManager;
 import org.voxelgame.world.WorldManager;
 import org.voxelgame.proto.PlayersUpdatePacket;
 
@@ -58,6 +61,7 @@ public class RemoteGameSession implements GameSession {
     // ─── Потокобезопасные буферы для prediction/reconciliation ───
     private final Queue<InputCommand> pendingInputs = new ConcurrentLinkedQueue<>();
     private final Queue<BlockChange> pendingBlockChanges = new ConcurrentLinkedQueue<>();
+    private final Queue<ChunkDeltaPacket> pendingChunkDeltas = new ConcurrentLinkedQueue<>();
     private volatile StatePacket pendingStatePacket;
     private volatile PlayersUpdatePacket pendingPlayersUpdate;
 
@@ -158,6 +162,16 @@ public class RemoteGameSession implements GameSession {
                         byte[] body = new byte[packet.getLength() - 1];
                         System.arraycopy(buf, 1, body, 0, body.length);
                         handleBlockChanged(body);
+                    }
+
+                    if (type == PacketType.CHUNK_DELTA.getCode()) {
+                        byte[] body = new byte[packet.getLength() - 1];
+                        System.arraycopy(buf, 1, body, 0, body.length);
+                        try {
+                            pendingChunkDeltas.add(ChunkDeltaPacket.parseFrom(body));
+                        } catch (InvalidProtocolBufferException e) {
+                            LOG.warning("Failed to parse CHUNK_DELTA: " + e.getMessage());
+                        }
                     }
 
                     if (type == PacketType.DISCONNECT.getCode()) {
@@ -287,6 +301,32 @@ public class RemoteGameSession implements GameSession {
         if (statePacket != null) {
             pendingStatePacket = null;
             reconcile(statePacket);
+        }
+
+        // 4. Применяем дельты чанков (изменения, сделанные другими игроками)
+        ChunkDeltaPacket deltaPacket;
+        while ((deltaPacket = pendingChunkDeltas.poll()) != null) {
+            if (world instanceof ClientWorldManager cwm) {
+                cwm.applyChunkDelta(deltaPacket);
+            }
+        }
+    }
+
+    @Override
+    public void requestChunkDelta(int chunkX, int chunkZ) {
+        try {
+            ChunkDeltaRequestPacket request = ChunkDeltaRequestPacket.newBuilder()
+                    .setChunkX(chunkX)
+                    .setChunkZ(chunkZ)
+                    .build();
+            byte[] body = request.toByteArray();
+            byte[] full = new byte[1 + body.length];
+            full[0] = (byte) PacketType.CHUNK_DELTA_REQUEST.getCode();
+            System.arraycopy(body, 0, full, 1, body.length);
+
+            socket.send(new DatagramPacket(full, full.length, serverAddress));
+        } catch (IOException e) {
+            LOG.warning("Failed to send CHUNK_DELTA_REQUEST: " + e.getMessage());
         }
     }
 

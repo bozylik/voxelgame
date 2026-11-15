@@ -4,10 +4,14 @@ import com.google.protobuf.InvalidProtocolBufferException;
 import org.voxelgame.GameServer;
 import org.voxelgame.blocks.Blocks;
 import org.voxelgame.net.PacketEnvelope;
+import org.voxelgame.net.PacketType;
 import org.voxelgame.player.ServerPlayerController;
 import org.voxelgame.proto.BreakBlockPacket;
+import org.voxelgame.proto.ChunkDeltaPacket;
+import org.voxelgame.proto.ChunkDeltaRequestPacket;
 import org.voxelgame.world.BlockRaycaster;
 
+import java.io.IOException;
 import java.util.logging.Logger;
 
 /**
@@ -63,5 +67,18 @@ public class BlockHandler {
 
         // 3. Устанавливаем воздух (ServerWorldManager уведомит слушателя и разошлёт пакет всем клиентам)
         server.getWorld().setBlock(bx, by, bz, Blocks.AIR);
+    }
+
+    public void handleChunkDeltaRequest(PacketEnvelope env) throws InvalidProtocolBufferException {
+        ChunkDeltaRequestPacket request = ChunkDeltaRequestPacket.parseFrom(env.body);
+        ChunkDeltaPacket deltaPacket = server.getWorld().getChunkDeltaPacket(request.getChunkX(), request.getChunkZ());
+
+        if (deltaPacket != null && deltaPacket.getDeltasCount() > 0) {
+            try {
+                server.getTransport().send(PacketType.CHUNK_DELTA, deltaPacket.toByteArray(), env.sender);
+            } catch (IOException e) {
+                LOG.warning("Failed to send CHUNK_DELTA to " + env.sender + ": " + e.getMessage());
+            }
+        }
     }
 }

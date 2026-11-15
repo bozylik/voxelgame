@@ -41,6 +41,9 @@ public class PacketRouter {
                     case BREAK_BLOCK:
                         blockHandler.handleBreak(env);
                         break;
+                    case CHUNK_DELTA_REQUEST:
+                        blockHandler.handleChunkDeltaRequest(env);
+                        break;
                     case DISCONNECT:
                         sessionHandler.handleDisconnect(env);
                         break;
@@ -49,6 +52,7 @@ public class PacketRouter {
                     case BLOCK_CHANGED:
                     case PLAYERS_UPDATE:
                     case CHUNK:
+                    case CHUNK_DELTA:
                         LOG.warning("Server received " + env.type + " (unexpected)");
                         break;
                     default:
