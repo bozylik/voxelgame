@@ -16,9 +16,12 @@ import org.voxelgame.proto.BlockChangedPacket;
 import org.voxelgame.proto.StatePacket;
 import org.voxelgame.world.ServerWorldManager;
 import org.voxelgame.world.WorldConfig;
+import org.voxelgame.world.storage.FileWorldStorage;
+import org.voxelgame.world.storage.WorldStorage;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.file.Path;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Logger;
@@ -27,7 +30,9 @@ public class GameServer {
 
     public static final int PORT = 7777;
     public static final int SEED = 1231123;
+    public static final Path DEFAULT_SAVE_DIR = Path.of("world_save");
     private static final float MAX_FRAME_TIME = 0.25f;
+    private static final long AUTOSAVE_INTERVAL_NS = 30_000_000_000L; // Автосохранение каждые 30 секунд
 
     private final ServerWorldManager world;
     private static final Logger LOG = Logger.getLogger(GameServer.class.getName());
@@ -44,11 +49,19 @@ public class GameServer {
     private volatile boolean running = true;
 
     public GameServer(WorldConfig config, int seed) throws IOException {
-        this(config, seed, PORT);
+        this(config, seed, PORT, DEFAULT_SAVE_DIR);
     }
 
     public GameServer(WorldConfig config, int seed, int port) throws IOException {
-        this.world = new ServerWorldManager(config, seed);
+        this(config, seed, port, (WorldStorage) null);
+    }
+
+    public GameServer(WorldConfig config, int seed, int port, Path saveDir) throws IOException {
+        this(config, seed, port, saveDir != null ? new FileWorldStorage(saveDir) : null);
+    }
+
+    public GameServer(WorldConfig config, int seed, int port, WorldStorage storage) throws IOException {
+        this.world = new ServerWorldManager(config, seed, storage);
         this.world.setBlockChangeListener(this::broadcastBlockChanged);
         this.transport = new UdpTransport(port);
 
@@ -98,6 +111,7 @@ public class GameServer {
     public void run() {
         long lastTick = System.nanoTime();
         long lastHeartbeat = lastTick;
+        long lastAutosave = lastTick;
         int tickCount = 0;
         float accumulator = 0f;
 
@@ -124,6 +138,11 @@ public class GameServer {
                         tickCount, players.size());
             }
 
+            if ((now - lastAutosave) >= AUTOSAVE_INTERVAL_NS) {
+                lastAutosave = now;
+                world.save();
+            }
+
             try { Thread.sleep(1); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
         }
@@ -131,6 +150,10 @@ public class GameServer {
 
     public void stop() {
         running = false;
+        world.save();
+        try {
+            world.getStorage().close();
+        } catch (Exception ignored) {}
         for (InetSocketAddress addr : sessionToPlayer.keySet()) {
             try {
                 transport.send(PacketType.DISCONNECT, new byte[0], addr);
@@ -240,7 +263,14 @@ public class GameServer {
     public static void main(String[] args) {
         try {
             GameServer server = new GameServer(WorldConfig.overworld(), SEED);
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                System.out.println("\n[Server] Shutdown hook triggered, saving world state...");
+                server.stop();
+                System.out.println("[Server] World saved successfully. Goodbye!");
+            }));
+
             System.out.println("Server started on port " + PORT + ", seed=" + SEED);
+            System.out.println("Save directory: " + DEFAULT_SAVE_DIR.toAbsolutePath());
             System.out.println("Waiting for client connections...");
             server.run();
         } catch (IOException e) {
