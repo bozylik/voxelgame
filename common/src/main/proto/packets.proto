@@ -45,6 +45,14 @@ message BreakBlockPacket {
   int32 z = 3;
 }
 
+// ─── Запрос на установку блока (клиент → сервер) ────────────────
+message PlaceBlockPacket {
+  int32 x = 1;
+  int32 y = 2;
+  int32 z = 3;
+  int32 block_type = 4;
+}
+
 // ─── Данные чанка (сервер → клиент при спавне/подгрузке) ──────
 message ChunkPacket {
   int32 chunk_x = 1;

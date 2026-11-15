@@ -21,6 +21,9 @@ public interface GameSession {
     /** «Хочу сломать блок по координатам» — запись в мир делегируется сессии. */
     void sendBreakRequest(int x, int y, int z);
 
+    /** «Хочу установить блок по координатам» — запись в мир делегируется сессии. */
+    default void sendPlaceRequest(int x, int y, int z, short blockType) {}
+
     /** Текущее локальное состояние игрока. */
     PlayerState getLocalState();
 

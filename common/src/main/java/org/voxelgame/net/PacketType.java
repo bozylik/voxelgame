@@ -15,7 +15,8 @@ public enum PacketType {
     BREAK_BLOCK(7),          // клиент → сервер: BreakBlockPacket
     DISCONNECT(8),           // клиент ↔ сервер: завершение сессии / выход
     CHUNK_DELTA_REQUEST(9),  // клиент → сервер: запрос изменений для чанка
-    CHUNK_DELTA(10);         // сервер → клиент: ChunkDeltaPacket
+    CHUNK_DELTA(10),         // сервер → клиент: ChunkDeltaPacket
+    PLACE_BLOCK(11);         // клиент → сервер: PlaceBlockPacket
 
     private final int code;
 

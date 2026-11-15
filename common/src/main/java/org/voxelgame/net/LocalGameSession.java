@@ -35,6 +35,11 @@ public class LocalGameSession implements GameSession {
     }
 
     @Override
+    public void sendPlaceRequest(int x, int y, int z, short blockType) {
+        world.setBlock(x, y, z, blockType);
+    }
+
+    @Override
     public PlayerState getLocalState() {
         return state;
     }

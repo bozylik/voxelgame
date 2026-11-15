@@ -170,4 +170,26 @@ public class PlayerPhysics {
         }
         return false;
     }
+
+    /**
+     * Проверяет, пересекается ли хитбокс игрока с воксельным блоком по координатам (bx, by, bz).
+     */
+    public static boolean intersectsBlock(PlayerState state, int bx, int by, int bz) {
+        float r = state.getRadius();
+        float h = state.getHalfHeight();
+        float px = state.getX();
+        float py = state.getY();
+        float pz = state.getZ();
+
+        float minX = px - r + EPSILON;
+        float maxX = px + r - EPSILON;
+        float minY = py - h + EPSILON;
+        float maxY = py + h - EPSILON;
+        float minZ = pz - r + EPSILON;
+        float maxZ = pz + r - EPSILON;
+
+        return maxX > bx && minX < (bx + 1.0f) &&
+               maxY > by && minY < (by + 1.0f) &&
+               maxZ > bz && minZ < (bz + 1.0f);
+    }
 }

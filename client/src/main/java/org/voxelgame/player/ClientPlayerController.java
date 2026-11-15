@@ -9,6 +9,7 @@ import com.jme3.input.controls.MouseButtonTrigger;
 import com.jme3.math.Vector3f;
 import com.jme3.renderer.Camera;
 import org.voxelgame.Simulation;
+import org.voxelgame.blocks.Blocks;
 import org.voxelgame.net.GameSession;
 import org.voxelgame.world.BlockRaycaster;
 import org.voxelgame.world.WorldManager;
@@ -41,6 +42,8 @@ public class ClientPlayerController {
     private boolean isRight;
     private boolean isJumping;
     private boolean breakRequested;
+    private boolean placeRequested;
+    private short selectedBlockType = Blocks.STONE;
 
     public ClientPlayerController(PlayerState state, Player playerVisual,
                                   WorldManager world, GameSession session) {
@@ -58,25 +61,36 @@ public class ClientPlayerController {
     }
 
     public void initKeys(InputManager inputManager) {
-        inputManager.addMapping("Forward",    new KeyTrigger(KeyInput.KEY_W));
-        inputManager.addMapping("Backward",   new KeyTrigger(KeyInput.KEY_S));
-        inputManager.addMapping("Left",       new KeyTrigger(KeyInput.KEY_A));
-        inputManager.addMapping("Right",      new KeyTrigger(KeyInput.KEY_D));
-        inputManager.addMapping("Jump",       new KeyTrigger(KeyInput.KEY_SPACE));
-        inputManager.addMapping("BreakBlock", new MouseButtonTrigger(MouseInput.BUTTON_LEFT));
+        inputManager.addMapping("Forward",     new KeyTrigger(KeyInput.KEY_W));
+        inputManager.addMapping("Backward",    new KeyTrigger(KeyInput.KEY_S));
+        inputManager.addMapping("Left",        new KeyTrigger(KeyInput.KEY_A));
+        inputManager.addMapping("Right",       new KeyTrigger(KeyInput.KEY_D));
+        inputManager.addMapping("Jump",        new KeyTrigger(KeyInput.KEY_SPACE));
+        inputManager.addMapping("BreakBlock",  new MouseButtonTrigger(MouseInput.BUTTON_LEFT));
+        inputManager.addMapping("PlaceBlock",  new MouseButtonTrigger(MouseInput.BUTTON_RIGHT));
+        inputManager.addMapping("SelectDirt",  new KeyTrigger(KeyInput.KEY_1));
+        inputManager.addMapping("SelectGrass", new KeyTrigger(KeyInput.KEY_2));
+        inputManager.addMapping("SelectStone", new KeyTrigger(KeyInput.KEY_3));
+        inputManager.addMapping("SelectSand",  new KeyTrigger(KeyInput.KEY_4));
 
         inputManager.addListener(actionListener,
-                "Forward", "Backward", "Left", "Right", "Jump", "BreakBlock");
+                "Forward", "Backward", "Left", "Right", "Jump", "BreakBlock", "PlaceBlock",
+                "SelectDirt", "SelectGrass", "SelectStone", "SelectSand");
     }
 
     private final ActionListener actionListener = (name, isPressed, tpf) -> {
         switch (name) {
-            case "Forward":    isForward  = isPressed; break;
-            case "Backward":   isBackward = isPressed; break;
-            case "Left":       isLeft     = isPressed; break;
-            case "Right":      isRight    = isPressed; break;
-            case "Jump":       if (isPressed) isJumping = true; break;
-            case "BreakBlock": if (isPressed) breakRequested = true; break;
+            case "Forward":     isForward  = isPressed; break;
+            case "Backward":    isBackward = isPressed; break;
+            case "Left":        isLeft     = isPressed; break;
+            case "Right":       isRight    = isPressed; break;
+            case "Jump":        if (isPressed) isJumping = true; break;
+            case "BreakBlock":  if (isPressed) breakRequested = true; break;
+            case "PlaceBlock":  if (isPressed) placeRequested = true; break;
+            case "SelectDirt":  if (isPressed) selectedBlockType = Blocks.DIRT; break;
+            case "SelectGrass": if (isPressed) selectedBlockType = Blocks.GRASS; break;
+            case "SelectStone": if (isPressed) selectedBlockType = Blocks.STONE; break;
+            case "SelectSand":  if (isPressed) selectedBlockType = Blocks.SAND; break;
         }
     };
 
@@ -160,6 +174,11 @@ public class ClientPlayerController {
             breakRequested = false;   // сброс в тике
         }
 
+        if (placeRequested) {
+            placeTargetBlock();
+            placeRequested = false;   // сброс в тике
+        }
+
         // Позиция ПОСЛЕ тика
         currX = state.getX();
         currY = state.getY();
@@ -177,6 +196,46 @@ public class ClientPlayerController {
         if (hit != null) {
             session.sendBreakRequest(hit.x(), hit.y(), hit.z());
         }
+    }
+
+    /** Рейкаст для установки блока — размещение на соседней свободной грани. */
+    private void placeTargetBlock() {
+        Vector3f pos = cam.getLocation();
+        Vector3f dir = cam.getDirection();
+
+        BlockRaycaster.RaycastResult hit = BlockRaycaster.raycastSolidBlock(
+                world, pos.x, pos.y, pos.z, dir.x, dir.y, dir.z);
+
+        if (hit != null) {
+            int px = hit.placeX();
+            int py = hit.placeY();
+            int pz = hit.placeZ();
+
+            // Не ставим блок за границами высоты мира
+            if (py < 0 || py >= 256) {
+                return;
+            }
+
+            // Не ставим поверх уже существующего твердого блока
+            if (world.isBlockSolid(px, py, pz)) {
+                return;
+            }
+
+            // Не ставим блок внутрь хитбокса игрока
+            if (PlayerPhysics.intersectsBlock(state, px, py, pz)) {
+                return;
+            }
+
+            session.sendPlaceRequest(px, py, pz, selectedBlockType);
+        }
+    }
+
+    public short getSelectedBlockType() {
+        return selectedBlockType;
+    }
+
+    public void setSelectedBlockType(short selectedBlockType) {
+        this.selectedBlockType = selectedBlockType;
     }
 
     public PlayerState getState() { return state; }

@@ -11,6 +11,7 @@ import org.voxelgame.player.PlayerState;
 import org.voxelgame.player.RemotePlayerManager;
 import org.voxelgame.proto.BlockChangedPacket;
 import org.voxelgame.proto.BreakBlockPacket;
+import org.voxelgame.proto.PlaceBlockPacket;
 import org.voxelgame.proto.ChunkDeltaPacket;
 import org.voxelgame.proto.ChunkDeltaRequestPacket;
 import org.voxelgame.proto.InputCommandPacket;
@@ -351,6 +352,31 @@ public class RemoteGameSession implements GameSession {
             socket.send(new DatagramPacket(full, full.length, serverAddress));
         } catch (IOException e) {
             LOG.warning("Failed to send BREAK_BLOCK: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public void sendPlaceRequest(int x, int y, int z, short blockType) {
+        // 1. Клиентское предсказание (Client-side Prediction):
+        // немедленно отображаем установленный блок
+        world.setBlock(x, y, z, blockType);
+
+        // 2. Отправка намерения на сервер
+        try {
+            PlaceBlockPacket packet = PlaceBlockPacket.newBuilder()
+                    .setX(x)
+                    .setY(y)
+                    .setZ(z)
+                    .setBlockType(blockType)
+                    .build();
+            byte[] body = packet.toByteArray();
+            byte[] full = new byte[1 + body.length];
+            full[0] = (byte) PacketType.PLACE_BLOCK.getCode();
+            System.arraycopy(body, 0, full, 1, body.length);
+
+            socket.send(new DatagramPacket(full, full.length, serverAddress));
+        } catch (IOException e) {
+            LOG.warning("Failed to send PLACE_BLOCK: " + e.getMessage());
         }
     }
 

@@ -41,6 +41,9 @@ public class PacketRouter {
                     case BREAK_BLOCK:
                         blockHandler.handleBreak(env);
                         break;
+                    case PLACE_BLOCK:
+                        blockHandler.handlePlace(env);
+                        break;
                     case CHUNK_DELTA_REQUEST:
                         blockHandler.handleChunkDeltaRequest(env);
                         break;

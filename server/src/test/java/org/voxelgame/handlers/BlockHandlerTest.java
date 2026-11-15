@@ -11,6 +11,7 @@ import org.voxelgame.player.ServerPlayerController;
 import org.voxelgame.proto.BreakBlockPacket;
 import org.voxelgame.proto.ChunkDeltaPacket;
 import org.voxelgame.proto.ChunkDeltaRequestPacket;
+import org.voxelgame.proto.PlaceBlockPacket;
 import org.voxelgame.world.WorldConfig;
 
 import java.io.IOException;
@@ -136,5 +137,75 @@ class BlockHandlerTest {
                 .build();
         PacketEnvelope emptyEnv = new PacketEnvelope(PacketType.CHUNK_DELTA_REQUEST, emptyReq.toByteArray(), clientAddr);
         assertDoesNotThrow(() -> handler.handleChunkDeltaRequest(emptyEnv));
+    }
+
+    @Test
+    void testPlaceBlockWithinReach() throws Exception {
+        // Убеждаемся, что ячейка (9, 50, 8) — воздух
+        server.getWorld().setBlock(9, 50, 8, Blocks.AIR);
+        assertEquals(Blocks.AIR, server.getWorld().getBlock(9, 50, 8));
+
+        // Игрок отправляет пакет на установку камня
+        PlaceBlockPacket packet = PlaceBlockPacket.newBuilder()
+                .setX(9).setY(50).setZ(8)
+                .setBlockType(Blocks.STONE)
+                .build();
+        PacketEnvelope env = new PacketEnvelope(PacketType.PLACE_BLOCK, packet.toByteArray(), clientAddr);
+
+        handler.handlePlace(env);
+
+        // Блок должен быть установлен
+        assertEquals(Blocks.STONE, server.getWorld().getBlock(9, 50, 8));
+    }
+
+    @Test
+    void testPlaceBlockInsidePlayerRejected() throws Exception {
+        // Ячейка (8, 50, 8) пересекается с игроком на (8.5, 50.0, 8.5)
+        server.getWorld().setBlock(8, 50, 8, Blocks.AIR);
+
+        PlaceBlockPacket packet = PlaceBlockPacket.newBuilder()
+                .setX(8).setY(50).setZ(8)
+                .setBlockType(Blocks.STONE)
+                .build();
+        PacketEnvelope env = new PacketEnvelope(PacketType.PLACE_BLOCK, packet.toByteArray(), clientAddr);
+
+        handler.handlePlace(env);
+
+        // Блок НЕ должен быть установлен, должен остаться воздухом
+        assertEquals(Blocks.AIR, server.getWorld().getBlock(8, 50, 8));
+    }
+
+    @Test
+    void testPlaceBlockOutOfReachRejected() throws Exception {
+        server.getWorld().setBlock(8, 70, 8, Blocks.AIR);
+
+        PlaceBlockPacket packet = PlaceBlockPacket.newBuilder()
+                .setX(8).setY(70).setZ(8)
+                .setBlockType(Blocks.STONE)
+                .build();
+        PacketEnvelope env = new PacketEnvelope(PacketType.PLACE_BLOCK, packet.toByteArray(), clientAddr);
+
+        handler.handlePlace(env);
+
+        // Слишком далеко — блок не должен установиться
+        assertEquals(Blocks.AIR, server.getWorld().getBlock(8, 70, 8));
+    }
+
+    @Test
+    void testPlaceBlockOnExistingSolidRejected() throws Exception {
+        // Ставим камень
+        server.getWorld().setBlock(9, 50, 8, Blocks.STONE);
+
+        // Пытаемся поставить туда же землю
+        PlaceBlockPacket packet = PlaceBlockPacket.newBuilder()
+                .setX(9).setY(50).setZ(8)
+                .setBlockType(Blocks.DIRT)
+                .build();
+        PacketEnvelope env = new PacketEnvelope(PacketType.PLACE_BLOCK, packet.toByteArray(), clientAddr);
+
+        handler.handlePlace(env);
+
+        // Должен остаться камень, а не перезаписаться землёй
+        assertEquals(Blocks.STONE, server.getWorld().getBlock(9, 50, 8));
     }
 }
