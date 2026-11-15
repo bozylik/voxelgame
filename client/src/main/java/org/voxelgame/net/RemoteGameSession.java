@@ -59,6 +59,7 @@ public class RemoteGameSession implements GameSession {
     private final Queue<InputCommand> pendingInputs = new ConcurrentLinkedQueue<>();
     private final Queue<BlockChange> pendingBlockChanges = new ConcurrentLinkedQueue<>();
     private volatile StatePacket pendingStatePacket;
+    private volatile PlayersUpdatePacket pendingPlayersUpdate;
 
     public RemoteGameSession(PlayerState state, WorldManager world, String host, int port) throws IOException {
         this.state = state;
@@ -146,13 +147,22 @@ public class RemoteGameSession implements GameSession {
                     if (type == PacketType.PLAYERS_UPDATE.getCode()) {
                         byte[] body = new byte[packet.getLength() - 1];
                         System.arraycopy(buf, 1, body, 0, body.length);
-                        handlePlayersUpdate(body);
+                        try {
+                            pendingPlayersUpdate = PlayersUpdatePacket.parseFrom(body);
+                        } catch (InvalidProtocolBufferException e) {
+                            LOG.warning("Failed to parse PLAYERS_UPDATE: " + e.getMessage());
+                        }
                     }
 
                     if (type == PacketType.BLOCK_CHANGED.getCode()) {
                         byte[] body = new byte[packet.getLength() - 1];
                         System.arraycopy(buf, 1, body, 0, body.length);
                         handleBlockChanged(body);
+                    }
+
+                    if (type == PacketType.DISCONNECT.getCode()) {
+                        LOG.info("Received DISCONNECT from server");
+                        connected = false;
                     }
                 } catch (IOException e) {
                     if (running) {
@@ -239,21 +249,6 @@ public class RemoteGameSession implements GameSession {
         }
     }
 
-    private void handlePlayersUpdate(byte[] body) {
-        try {
-            // ⚠️ Архитектурный долг: RemoteGameSession работает с protobuf напрямую.
-            // В идеале нужно создать клиентский маппер PlayersUpdateMapper,
-            // который конвертирует PlayersUpdatePacket → List<RemotePlayerData>,
-            // и передавать в RemotePlayerManager уже игровые объекты, а не protobuf.
-            PlayersUpdatePacket packet = PlayersUpdatePacket.parseFrom(body);
-            if (playerManager != null) {
-                playerManager.updateFromPacket(packet);
-            }
-        } catch (InvalidProtocolBufferException e) {
-            LOG.warning("Failed to parse PLAYERS_UPDATE: " + e.getMessage());
-        }
-    }
-
     private void handleBlockChanged(byte[] body) {
         try {
             BlockChangedPacket packet = BlockChangedPacket.parseFrom(body);
@@ -278,7 +273,16 @@ public class RemoteGameSession implements GameSession {
             }
         }
 
-        // 2. Сверка состояния с сервером (Reconciliation) в главном потоке
+        // 2. Обновление позиций других игроков и удаление отключившихся
+        PlayersUpdatePacket playersPacket = pendingPlayersUpdate;
+        if (playersPacket != null) {
+            pendingPlayersUpdate = null;
+            if (playerManager != null) {
+                playerManager.updateFromPacket(playersPacket);
+            }
+        }
+
+        // 3. Сверка состояния с сервером (Reconciliation) в главном потоке
         StatePacket statePacket = pendingStatePacket;
         if (statePacket != null) {
             pendingStatePacket = null;
@@ -312,6 +316,12 @@ public class RemoteGameSession implements GameSession {
 
     public void disconnect() {
         running = false;
+        try {
+            byte[] packet = new byte[]{ (byte) PacketType.DISCONNECT.getCode() };
+            socket.send(new DatagramPacket(packet, packet.length, serverAddress));
+        } catch (Exception e) {
+            LOG.warning("Failed to send DISCONNECT packet: " + e.getMessage());
+        }
         socket.close();
         LOG.info("Disconnected");
     }

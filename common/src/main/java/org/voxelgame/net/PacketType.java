@@ -12,7 +12,8 @@ public enum PacketType {
     BLOCK_CHANGED(4),  // сервер → все: BlockChangedPacket
     CHUNK(5),          // сервер → клиент: ChunkPacket
     PLAYERS_UPDATE(6), // сервер → клиент: позиции других игроков
-    BREAK_BLOCK(7);    // клиент → сервер: BreakBlockPacket
+    BREAK_BLOCK(7),    // клиент → сервер: BreakBlockPacket
+    DISCONNECT(8);     // клиент ↔ сервер: завершение сессии / выход
 
     private final int code;
 

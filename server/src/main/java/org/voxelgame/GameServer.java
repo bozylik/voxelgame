@@ -34,6 +34,9 @@ public class GameServer {
     private final Map<String, ServerPlayerController> players = new ConcurrentHashMap<>();
     private final Map<InetSocketAddress, String> sessionToPlayer = new ConcurrentHashMap<>();
     private final Map<String, InetSocketAddress> playerToSession = new ConcurrentHashMap<>();
+    private final Map<InetSocketAddress, Long> sessionLastActivity = new ConcurrentHashMap<>();
+    private static final long SESSION_TIMEOUT_MS = 5000; // 5 сек без пакетов = таймаут
+
     private final UdpTransport transport;
     private final PacketRouter router;
     private final StateBroadcaster stateBroadcaster;
@@ -53,7 +56,7 @@ public class GameServer {
         SessionHandler sessionHandler = new SessionHandler(this, transport, seed, 8.5f, spawnY, 8.5f);
         MovementHandler movementHandler = new MovementHandler(this);
         BlockHandler blockHandler = new BlockHandler(this);
-        this.router = new PacketRouter(sessionHandler, movementHandler, blockHandler);
+        this.router = new PacketRouter(this, sessionHandler, movementHandler, blockHandler);
 
         // ← НОВОЕ: создаём хендлер рассылки
         this.stateBroadcaster = new StateBroadcaster(this, transport);
@@ -78,12 +81,15 @@ public class GameServer {
         // 1. Разбор входящих пакетов
         router.dispatch(transport.getIncoming());
 
-        // 2. Физика всех игроков
+        // 2. Проверка таймаутов неактивных сессий
+        checkSessionTimeouts();
+
+        // 3. Физика всех игроков
         for (ServerPlayerController c : players.values()) {
             c.processPendingCommands(tpf);
         }
 
-        // 3. Рассылка исходящих пакетов
+        // 4. Рассылка исходящих пакетов
         stateBroadcaster.broadcastToAll();
         playersUpdateBroadcaster.broadcastPositions();
     }
@@ -125,12 +131,61 @@ public class GameServer {
 
     public void stop() {
         running = false;
+        for (InetSocketAddress addr : sessionToPlayer.keySet()) {
+            try {
+                transport.send(PacketType.DISCONNECT, new byte[0], addr);
+            } catch (Exception ignored) {}
+        }
+        players.clear();
+        sessionToPlayer.clear();
+        playerToSession.clear();
+        sessionLastActivity.clear();
         transport.stop();
     }
 
     public void registerSession(InetSocketAddress address, String playerId) {
         sessionToPlayer.put(address, playerId);
         playerToSession.put(playerId, address);
+        sessionLastActivity.put(address, System.currentTimeMillis());
+    }
+
+    public void touchSession(InetSocketAddress address) {
+        sessionLastActivity.put(address, System.currentTimeMillis());
+    }
+
+    public void removePlayer(String playerId) {
+        InetSocketAddress addr = playerToSession.remove(playerId);
+        if (addr != null) {
+            sessionToPlayer.remove(addr);
+            sessionLastActivity.remove(addr);
+        }
+        players.remove(playerId);
+        LOG.info("Player removed: " + playerId + ", remaining players: " + players.size());
+    }
+
+    public void removePlayerBySession(InetSocketAddress address) {
+        String playerId = sessionToPlayer.get(address);
+        if (playerId != null) {
+            removePlayer(playerId);
+        } else {
+            sessionLastActivity.remove(address);
+        }
+    }
+
+    private void checkSessionTimeouts() {
+        long now = System.currentTimeMillis();
+        for (Map.Entry<InetSocketAddress, Long> entry : sessionLastActivity.entrySet()) {
+            if (now - entry.getValue() > SESSION_TIMEOUT_MS) {
+                InetSocketAddress addr = entry.getKey();
+                String playerId = sessionToPlayer.get(addr);
+                LOG.info("Session timed out: " + addr + (playerId != null ? " (" + playerId + ")" : ""));
+                if (playerId != null) {
+                    removePlayer(playerId);
+                } else {
+                    sessionLastActivity.remove(addr);
+                }
+            }
+        }
     }
 
     public String getPlayerIdBySession(InetSocketAddress address) {

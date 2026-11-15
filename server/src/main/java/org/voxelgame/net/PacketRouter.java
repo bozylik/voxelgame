@@ -1,5 +1,6 @@
 package org.voxelgame.net;
 
+import org.voxelgame.GameServer;
 import org.voxelgame.handlers.BlockHandler;
 import org.voxelgame.handlers.MovementHandler;
 import org.voxelgame.handlers.SessionHandler;
@@ -11,11 +12,13 @@ public class PacketRouter {
 
     private static final Logger LOG = Logger.getLogger(PacketRouter.class.getName());
 
+    private final GameServer server;
     private final SessionHandler sessionHandler;
     private final MovementHandler movementHandler;
     private final BlockHandler blockHandler;
 
-    public PacketRouter(SessionHandler sessionHandler, MovementHandler movementHandler, BlockHandler blockHandler) {
+    public PacketRouter(GameServer server, SessionHandler sessionHandler, MovementHandler movementHandler, BlockHandler blockHandler) {
+        this.server = server;
         this.sessionHandler = sessionHandler;
         this.movementHandler = movementHandler;
         this.blockHandler = blockHandler;
@@ -25,6 +28,9 @@ public class PacketRouter {
         PacketEnvelope env;
         while ((env = incoming.poll()) != null) {
             try {
+                if (env.sender != null) {
+                    server.touchSession(env.sender);
+                }
                 switch (env.type) {
                     case HELLO:
                         sessionHandler.handleHello(env);
@@ -34,6 +40,9 @@ public class PacketRouter {
                         break;
                     case BREAK_BLOCK:
                         blockHandler.handleBreak(env);
+                        break;
+                    case DISCONNECT:
+                        sessionHandler.handleDisconnect(env);
                         break;
                     case HELLO_ACK:
                     case STATE:

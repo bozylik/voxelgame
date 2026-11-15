@@ -51,4 +51,9 @@ public class SessionHandler {
 
         transport.send(PacketType.HELLO_ACK, buf.array(), env.sender);
     }
+
+    public void handleDisconnect(PacketEnvelope env) {
+        LOG.info("DISCONNECT received from " + env.sender);
+        server.removePlayerBySession(env.sender);
+    }
 }
