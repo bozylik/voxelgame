@@ -71,6 +71,7 @@ public class Main extends SimpleApplication {
         Material mat = new Material(assetManager, "Common/MatDefs/Light/Lighting.j3md");
         mat.setTexture("DiffuseMap", terrainTex);
         mat.setBoolean("UseMaterialColors", true);
+        mat.setBoolean("UseVertexColor", true);
         mat.setColor("Ambient", ColorRGBA.White);
         mat.setColor("Diffuse", ColorRGBA.White);
 

@@ -50,4 +50,13 @@ class ClientWorldManagerTest {
         worldManager.update(new Vector3f(8, 50, 8));
         assertEquals(Blocks.STONE, worldManager.getBlock(8, 40, 8));
     }
+
+    @Test
+    void testAoToggle() {
+        assertTrue(worldManager.isAoEnabled(), "AO should be enabled by default");
+        worldManager.setAoEnabled(false);
+        assertFalse(worldManager.isAoEnabled());
+        worldManager.setAoEnabled(true);
+        assertTrue(worldManager.isAoEnabled());
+    }
 }

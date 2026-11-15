@@ -11,14 +11,19 @@ import com.jme3.util.BufferUtils;
 import org.voxelgame.blocks.BlockType;
 import org.voxelgame.blocks.Blocks;
 import org.voxelgame.world.Chunk;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 /**
- * Responsible for constructing optimized 3D meshes for chunks.
- * Utilizes a custom mesh approach with face culling to ensure only visible
- * surfaces are rendered, significantly reducing polygon count and draw calls.
+ * Отвечает за построение оптимизированных 3D-мешей воксельных чанков.
+ * Реализует:
+ * <ul>
+ *     <li>Face Culling — отсечение скрытых внутренних граней между вокселями и на стыках чанков.</li>
+ *     <li>Voxel Ambient Occlusion (AO) — повоксельное вычисление контактных теней в углах и углублениях
+ *         с устранением анизотропии триангуляции квадов (Quad Anisotropy Bias).</li>
+ * </ul>
  */
 public class ChunkMeshBuilder {
 
@@ -33,6 +38,12 @@ public class ChunkMeshBuilder {
         return THREAD_LOCAL_BUILDER.get();
     }
 
+    /** Множители яркости для 4 уровней окклюзии вершин (от 0 = угол в тени до 3 = открытый свет). */
+    public static final float[] AO_FACTORS = { 0.45f, 0.65f, 0.82f, 1.0f };
+
+    /** Флаг включения вычисления Ambient Occlusion. */
+    private boolean aoEnabled = true;
+
     /** Buffer for raw vertex coordinates. */
     private final List<Vector3f> vertices = new ArrayList<>();
 
@@ -45,20 +56,40 @@ public class ChunkMeshBuilder {
     /** Buffer for surface normals used in lighting calculations. */
     private final List<Float> normals = new ArrayList<>();
 
+    /** Buffer for per-vertex RGBA colors used for Voxel Ambient Occlusion. */
+    private final List<Float> colors = new ArrayList<>();
+
+    public boolean isAoEnabled() {
+        return aoEnabled;
+    }
+
+    public void setAoEnabled(boolean aoEnabled) {
+        this.aoEnabled = aoEnabled;
+    }
+
     /**
      * Генерирует 3D-меш (com.jme3.scene.Mesh) для чанка.
      * Метод потокобезопасен при вызове на изолированном экземпляре (например, полученном через threadLocal()).
-     * Не производит вызовов к OpenGL-контексту.
      *
      * @param chunk       Контейнер данных чанка.
      * @param worldChunks Карта чанков мира для отсечения невидимых граней на стыках.
      * @return Построенный {@link Mesh} или {@code null}, если чанк пустой (только воздух).
      */
     public Mesh generateMesh(Chunk chunk, Map<String, Chunk> worldChunks) {
+        return generateMesh(chunk, worldChunks, this.aoEnabled);
+    }
+
+    /**
+     * Генерирует 3D-меш для чанка с явным указанием флага Ambient Occlusion.
+     */
+    public Mesh generateMesh(Chunk chunk, Map<String, Chunk> worldChunks, boolean enableAo) {
+        this.aoEnabled = enableAo;
+
         vertices.clear();
         indices.clear();
         texCords.clear();
         normals.clear();
+        colors.clear();
 
         for (int x = 0; x < Chunk.SIZE; x++) {
             for (int y = 0; y < Chunk.HEIGHT; y++) {
@@ -68,22 +99,22 @@ public class ChunkMeshBuilder {
 
                     if (currentBlock != Blocks.AIR) {
                         if (isFaceExposed(chunk, x, y + 1, z, worldChunks)) {
-                            addTopFace(x, y, z, currentBlock);
+                            addTopFace(x, y, z, currentBlock, chunk, worldChunks);
                         }
                         if (isFaceExposed(chunk, x, y - 1, z, worldChunks)) {
-                            addBottomFace(x, y, z, currentBlock);
+                            addBottomFace(x, y, z, currentBlock, chunk, worldChunks);
                         }
                         if (isFaceExposed(chunk, x + 1, y, z, worldChunks)) {
-                            addRightFace(x, y, z, currentBlock);
+                            addRightFace(x, y, z, currentBlock, chunk, worldChunks);
                         }
                         if (isFaceExposed(chunk, x - 1, y, z, worldChunks)) {
-                            addLeftFace(x, y, z, currentBlock);
+                            addLeftFace(x, y, z, currentBlock, chunk, worldChunks);
                         }
                         if (isFaceExposed(chunk, x, y, z + 1, worldChunks)) {
-                            addFrontFace(x, y, z, currentBlock);
+                            addFrontFace(x, y, z, currentBlock, chunk, worldChunks);
                         }
                         if (isFaceExposed(chunk, x, y, z - 1, worldChunks)) {
-                            addBackFace(x, y, z, currentBlock);
+                            addBackFace(x, y, z, currentBlock, chunk, worldChunks);
                         }
                     }
                 }
@@ -107,17 +138,16 @@ public class ChunkMeshBuilder {
         for (int i = 0; i < normals.size(); i++) normalsArray[i] = normals.get(i);
         mesh.setBuffer(Type.Normal, 3, BufferUtils.createFloatBuffer(normalsArray));
 
+        float[] colorsArray = new float[colors.size()];
+        for (int i = 0; i < colors.size(); i++) colorsArray[i] = colors.get(i);
+        mesh.setBuffer(Type.Color, 4, BufferUtils.createFloatBuffer(colorsArray));
+
         mesh.updateBound();
         return mesh;
     }
 
     /**
-     * Constructs an optimized 3D mesh for the provided chunk data and wraps it in a scene Node.
-     *
-     * @param chunk       The chunk data container.
-     * @param material    The material to apply to the generated chunk mesh.
-     * @param worldChunks World chunk map for edge face culling.
-     * @return A {@link Node} containing the rendered chunk geometry, ready for scene attachment.
+     * Построение узла сцены (Node) для чанка с заданным материалом.
      */
     public Node buildMesh(Chunk chunk, Material material, Map<String, Chunk> worldChunks) {
         Node chunkNode = new Node("ChunkNode_" + chunk.getPosition());
@@ -139,54 +169,39 @@ public class ChunkMeshBuilder {
     }
 
     /**
-     * Determines if a specific block face should be rendered.
-     * A face is exposed if the adjacent block in that direction is air,
-     * or if the face lies on the chunk's current boundaries.
-     *
-     * @param chunk The chunk being evaluated.
-     * @param x     The local X coordinate of the adjacent block.
-     * @param y     The local Y coordinate of the adjacent block.
-     * @param z     The local Z coordinate of the adjacent block.
-     * @return {@code true} if the face is exposed and needs to be drawn; {@code false} otherwise.
+     * Проверяет, является ли грань видимой (открыта в воздух или за пределы загруженного мира).
      */
-    private boolean isFaceExposed(Chunk chunk, int x, int y, int z, Map<String, Chunk> worldChunks) {
+    public boolean isFaceExposed(Chunk chunk, int x, int y, int z, Map<String, Chunk> worldChunks) {
         if (y < 0 || y >= Chunk.HEIGHT) {
             return true;
         }
 
-        // Запоминаем глобальные координаты текущего чанка
         int chunkX = (int) chunk.getPosition().x;
         int chunkZ = (int) chunk.getPosition().z;
 
-        // Координаты блока, которые мы будем искать
         int checkX = x;
         int checkZ = z;
 
-        // 2. Логика перехода границ (Телепортация в соседний чанк)
         if (x < 0) {
-            chunkX--; // Сдвигаемся в чанк слева
-            checkX = Chunk.SIZE - 1; // Смотрим на его самый правый край
-        }
-        else if (x >= Chunk.SIZE) {
-            chunkX++; // Сдвигаемся в чанк справа
-            checkX = 0; // Смотрим на его самый левый край
+            chunkX--;
+            checkX = Chunk.SIZE - 1;
+        } else if (x >= Chunk.SIZE) {
+            chunkX++;
+            checkX = 0;
         }
 
         if (z < 0) {
             chunkZ--;
             checkZ = Chunk.SIZE - 1;
-        }
-        else if (z >= Chunk.SIZE) {
+        } else if (z >= Chunk.SIZE) {
             chunkZ++;
             checkZ = 0;
         }
 
-        // 3. Если мы остались в пределах своего чанка - берем из него
         if (chunkX == (int) chunk.getPosition().x && chunkZ == (int) chunk.getPosition().z) {
             return chunk.getBlock(x, y, z) == Blocks.AIR;
         }
 
-        // 4. Мы запрашиваем соседа. Ищем его в словаре мира!
         String neighborKey = chunkX + "_" + chunkZ;
         Chunk neighborChunk = worldChunks.get(neighborKey);
 
@@ -198,107 +213,284 @@ public class ChunkMeshBuilder {
     }
 
     /**
-     * Adds the vertex data for the top face (Y + 1) of a block.
+     * Проверяет, является ли блок по локальным или смежным координатам твёрдым (непрозрачным)
+     * для расчёта Ambient Occlusion.
      */
-    private void addTopFace(int x, int y, int z, short blockId) {
+    public boolean isBlockSolid(Chunk chunk, int x, int y, int z, Map<String, Chunk> worldChunks) {
+        if (y < 0 || y >= Chunk.HEIGHT) {
+            return false;
+        }
+
+        int chunkX = (int) chunk.getPosition().x;
+        int chunkZ = (int) chunk.getPosition().z;
+
+        int checkX = x;
+        int checkZ = z;
+
+        if (x < 0) {
+            chunkX--;
+            checkX = Chunk.SIZE - 1;
+        } else if (x >= Chunk.SIZE) {
+            chunkX++;
+            checkX = 0;
+        }
+
+        if (z < 0) {
+            chunkZ--;
+            checkZ = Chunk.SIZE - 1;
+        } else if (z >= Chunk.SIZE) {
+            chunkZ++;
+            checkZ = 0;
+        }
+
+        if (chunkX == (int) chunk.getPosition().x && chunkZ == (int) chunk.getPosition().z) {
+            short blockId = chunk.getBlock(x, y, z);
+            if (blockId == Blocks.AIR) return false;
+            BlockType bt = Blocks.getBlockType(blockId);
+            return bt != null && bt.isSolid;
+        }
+
+        String neighborKey = chunkX + "_" + chunkZ;
+        Chunk neighborChunk = worldChunks.get(neighborKey);
+        if (neighborChunk != null) {
+            short blockId = neighborChunk.getBlock(checkX, y, checkZ);
+            if (blockId == Blocks.AIR) return false;
+            BlockType bt = Blocks.getBlockType(blockId);
+            return bt != null && bt.isSolid;
+        } else {
+            return false;
+        }
+    }
+
+    /**
+     * Вычисляет уровень окклюзии вершины (0 = максимум тени, 3 = полный свет)
+     * по состоянию 3 смежных вокселей (два ребра и угол).
+     */
+    public int vertexAO(boolean side1, boolean side2, boolean corner) {
+        if (side1 && side2) {
+            return 0; // Если оба смежных ребра твёрдые, угловой воксел полностью затенён
+        }
+        int count = (side1 ? 1 : 0) + (side2 ? 1 : 0) + (corner ? 1 : 0);
+        return 3 - count;
+    }
+
+    private float aoToBrightness(int aoLevel) {
+        if (!aoEnabled) {
+            return 1.0f;
+        }
+        int level = Math.max(0, Math.min(3, aoLevel));
+        return AO_FACTORS[level];
+    }
+
+    // ─── Построение граней с расчётом AO ────────────────────────────────────────
+
+    /**
+     * Верхняя грань (Y + 1).
+     */
+    private void addTopFace(int x, int y, int z, short blockId, Chunk chunk, Map<String, Chunk> worldChunks) {
         int offset = vertices.size();
-        vertices.add(new Vector3f(x, y + 1, z + 1));
-        vertices.add(new Vector3f(x + 1, y + 1, z + 1));
-        vertices.add(new Vector3f(x + 1, y + 1, z));
-        vertices.add(new Vector3f(x, y + 1, z));
+        vertices.add(new Vector3f(x, y + 1, z + 1));     // v0
+        vertices.add(new Vector3f(x + 1, y + 1, z + 1)); // v1
+        vertices.add(new Vector3f(x + 1, y + 1, z));     // v2
+        vertices.add(new Vector3f(x, y + 1, z));         // v3
+
+        boolean sLeft  = isBlockSolid(chunk, x - 1, y + 1, z, worldChunks);
+        boolean sRight = isBlockSolid(chunk, x + 1, y + 1, z, worldChunks);
+        boolean sFront = isBlockSolid(chunk, x, y + 1, z + 1, worldChunks);
+        boolean sBack  = isBlockSolid(chunk, x, y + 1, z - 1, worldChunks);
+
+        boolean cFrontLeft  = isBlockSolid(chunk, x - 1, y + 1, z + 1, worldChunks);
+        boolean cFrontRight = isBlockSolid(chunk, x + 1, y + 1, z + 1, worldChunks);
+        boolean cBackRight  = isBlockSolid(chunk, x + 1, y + 1, z - 1, worldChunks);
+        boolean cBackLeft   = isBlockSolid(chunk, x - 1, y + 1, z - 1, worldChunks);
+
+        int ao0 = vertexAO(sLeft, sFront, cFrontLeft);
+        int ao1 = vertexAO(sRight, sFront, cFrontRight);
+        int ao2 = vertexAO(sRight, sBack, cBackRight);
+        int ao3 = vertexAO(sLeft, sBack, cBackLeft);
 
         BlockType type = Blocks.getBlockType(blockId);
         int[] tex = type.getTexture("Top");
-        addSharedFaceData(offset, 0, 1, 0, tex[0], tex[1]);
+        addSharedFaceData(offset, 0, 1, 0, tex[0], tex[1], ao0, ao1, ao2, ao3);
     }
 
     /**
-     * Adds the vertex data for the bottom face (Y - 1) of a block.
+     * Нижняя грань (Y - 1).
      */
-    private void addBottomFace(int x, int y, int z, short blockId) {
+    private void addBottomFace(int x, int y, int z, short blockId, Chunk chunk, Map<String, Chunk> worldChunks) {
         int offset = vertices.size();
-        vertices.add(new Vector3f(x, y, z));
-        vertices.add(new Vector3f(x + 1, y, z));
-        vertices.add(new Vector3f(x + 1, y, z + 1));
-        vertices.add(new Vector3f(x, y, z + 1));
+        vertices.add(new Vector3f(x, y, z));             // v0
+        vertices.add(new Vector3f(x + 1, y, z));         // v1
+        vertices.add(new Vector3f(x + 1, y, z + 1));     // v2
+        vertices.add(new Vector3f(x, y, z + 1));         // v3
+
+        boolean sLeft  = isBlockSolid(chunk, x - 1, y - 1, z, worldChunks);
+        boolean sRight = isBlockSolid(chunk, x + 1, y - 1, z, worldChunks);
+        boolean sFront = isBlockSolid(chunk, x, y - 1, z + 1, worldChunks);
+        boolean sBack  = isBlockSolid(chunk, x, y - 1, z - 1, worldChunks);
+
+        boolean cFrontLeft  = isBlockSolid(chunk, x - 1, y - 1, z + 1, worldChunks);
+        boolean cFrontRight = isBlockSolid(chunk, x + 1, y - 1, z + 1, worldChunks);
+        boolean cBackRight  = isBlockSolid(chunk, x + 1, y - 1, z - 1, worldChunks);
+        boolean cBackLeft   = isBlockSolid(chunk, x - 1, y - 1, z - 1, worldChunks);
+
+        int ao0 = vertexAO(sLeft, sBack, cBackLeft);
+        int ao1 = vertexAO(sRight, sBack, cBackRight);
+        int ao2 = vertexAO(sRight, sFront, cFrontRight);
+        int ao3 = vertexAO(sLeft, sFront, cFrontLeft);
 
         BlockType type = Blocks.getBlockType(blockId);
         int[] tex = type.getTexture("Bottom");
-        addSharedFaceData(offset, 0, -1, 0, tex[0], tex[1]);
+        addSharedFaceData(offset, 0, -1, 0, tex[0], tex[1], ao0, ao1, ao2, ao3);
     }
 
     /**
-     * Adds the vertex data for the right face (X + 1) of a block.
+     * Правая грань (X + 1).
      */
-    private void addRightFace(int x, int y, int z, short blockId) {
+    private void addRightFace(int x, int y, int z, short blockId, Chunk chunk, Map<String, Chunk> worldChunks) {
         int offset = vertices.size();
-        vertices.add(new Vector3f(x + 1, y, z + 1));
-        vertices.add(new Vector3f(x + 1, y, z));
-        vertices.add(new Vector3f(x + 1, y + 1, z));
-        vertices.add(new Vector3f(x + 1, y + 1, z + 1));
+        vertices.add(new Vector3f(x + 1, y, z + 1));     // v0
+        vertices.add(new Vector3f(x + 1, y, z));         // v1
+        vertices.add(new Vector3f(x + 1, y + 1, z));     // v2
+        vertices.add(new Vector3f(x + 1, y + 1, z + 1)); // v3
+
+        boolean sBottom = isBlockSolid(chunk, x + 1, y - 1, z, worldChunks);
+        boolean sTop    = isBlockSolid(chunk, x + 1, y + 1, z, worldChunks);
+        boolean sFront  = isBlockSolid(chunk, x + 1, y, z + 1, worldChunks);
+        boolean sBack   = isBlockSolid(chunk, x + 1, y, z - 1, worldChunks);
+
+        boolean cBottomFront = isBlockSolid(chunk, x + 1, y - 1, z + 1, worldChunks);
+        boolean cBottomBack  = isBlockSolid(chunk, x + 1, y - 1, z - 1, worldChunks);
+        boolean cTopBack     = isBlockSolid(chunk, x + 1, y + 1, z - 1, worldChunks);
+        boolean cTopFront    = isBlockSolid(chunk, x + 1, y + 1, z + 1, worldChunks);
+
+        int ao0 = vertexAO(sBottom, sFront, cBottomFront);
+        int ao1 = vertexAO(sBottom, sBack, cBottomBack);
+        int ao2 = vertexAO(sTop, sBack, cTopBack);
+        int ao3 = vertexAO(sTop, sFront, cTopFront);
 
         BlockType type = Blocks.getBlockType(blockId);
-        int[] tex = type.getTexture("Side"); // Боковая текстура
-        addSharedFaceData(offset, 1, 0, 0, tex[0], tex[1]);
+        int[] tex = type.getTexture("Side");
+        addSharedFaceData(offset, 1, 0, 0, tex[0], tex[1], ao0, ao1, ao2, ao3);
     }
 
     /**
-     * Adds the vertex data for the left face (X - 1) of a block.
+     * Левая грань (X - 1).
      */
-    private void addLeftFace(int x, int y, int z, short blockId) {
+    private void addLeftFace(int x, int y, int z, short blockId, Chunk chunk, Map<String, Chunk> worldChunks) {
         int offset = vertices.size();
-        vertices.add(new Vector3f(x, y, z));
-        vertices.add(new Vector3f(x, y, z + 1));
-        vertices.add(new Vector3f(x, y + 1, z + 1));
-        vertices.add(new Vector3f(x, y + 1, z));
+        vertices.add(new Vector3f(x, y, z));             // v0
+        vertices.add(new Vector3f(x, y, z + 1));         // v1
+        vertices.add(new Vector3f(x, y + 1, z + 1));     // v2
+        vertices.add(new Vector3f(x, y + 1, z));         // v3
+
+        boolean sBottom = isBlockSolid(chunk, x - 1, y - 1, z, worldChunks);
+        boolean sTop    = isBlockSolid(chunk, x - 1, y + 1, z, worldChunks);
+        boolean sFront  = isBlockSolid(chunk, x - 1, y, z + 1, worldChunks);
+        boolean sBack   = isBlockSolid(chunk, x - 1, y, z - 1, worldChunks);
+
+        boolean cBottomFront = isBlockSolid(chunk, x - 1, y - 1, z + 1, worldChunks);
+        boolean cBottomBack  = isBlockSolid(chunk, x - 1, y - 1, z - 1, worldChunks);
+        boolean cTopFront    = isBlockSolid(chunk, x - 1, y + 1, z + 1, worldChunks);
+        boolean cTopBack     = isBlockSolid(chunk, x - 1, y + 1, z - 1, worldChunks);
+
+        int ao0 = vertexAO(sBottom, sBack, cBottomBack);
+        int ao1 = vertexAO(sBottom, sFront, cBottomFront);
+        int ao2 = vertexAO(sTop, sFront, cTopFront);
+        int ao3 = vertexAO(sTop, sBack, cTopBack);
 
         BlockType type = Blocks.getBlockType(blockId);
-        int[] tex = type.getTexture("Side"); // Боковая текстура
-        addSharedFaceData(offset, -1, 0, 0, tex[0], tex[1]);
+        int[] tex = type.getTexture("Side");
+        addSharedFaceData(offset, -1, 0, 0, tex[0], tex[1], ao0, ao1, ao2, ao3);
     }
 
     /**
-     * Adds the vertex data for the front face (Z + 1) of a block.
+     * Передняя грань (Z + 1).
      */
-    private void addFrontFace(int x, int y, int z, short blockId) {
+    private void addFrontFace(int x, int y, int z, short blockId, Chunk chunk, Map<String, Chunk> worldChunks) {
         int offset = vertices.size();
-        vertices.add(new Vector3f(x, y, z + 1));
-        vertices.add(new Vector3f(x + 1, y, z + 1));
-        vertices.add(new Vector3f(x + 1, y + 1, z + 1));
-        vertices.add(new Vector3f(x, y + 1, z + 1));
+        vertices.add(new Vector3f(x, y, z + 1));         // v0
+        vertices.add(new Vector3f(x + 1, y, z + 1));     // v1
+        vertices.add(new Vector3f(x + 1, y + 1, z + 1)); // v2
+        vertices.add(new Vector3f(x, y + 1, z + 1));     // v3
+
+        boolean sLeft   = isBlockSolid(chunk, x - 1, y, z + 1, worldChunks);
+        boolean sRight  = isBlockSolid(chunk, x + 1, y, z + 1, worldChunks);
+        boolean sBottom = isBlockSolid(chunk, x, y - 1, z + 1, worldChunks);
+        boolean sTop    = isBlockSolid(chunk, x, y + 1, z + 1, worldChunks);
+
+        boolean cBottomLeft  = isBlockSolid(chunk, x - 1, y - 1, z + 1, worldChunks);
+        boolean cBottomRight = isBlockSolid(chunk, x + 1, y - 1, z + 1, worldChunks);
+        boolean cTopRight    = isBlockSolid(chunk, x + 1, y + 1, z + 1, worldChunks);
+        boolean cTopLeft     = isBlockSolid(chunk, x - 1, y + 1, z + 1, worldChunks);
+
+        int ao0 = vertexAO(sLeft, sBottom, cBottomLeft);
+        int ao1 = vertexAO(sRight, sBottom, cBottomRight);
+        int ao2 = vertexAO(sRight, sTop, cTopRight);
+        int ao3 = vertexAO(sLeft, sTop, cTopLeft);
 
         BlockType type = Blocks.getBlockType(blockId);
-        int[] tex = type.getTexture("Side"); // Боковая текстура
-        addSharedFaceData(offset, 0, 0, 1, tex[0], tex[1]);
+        int[] tex = type.getTexture("Side");
+        addSharedFaceData(offset, 0, 0, 1, tex[0], tex[1], ao0, ao1, ao2, ao3);
     }
 
     /**
-     * Adds the vertex data for the back face (Z - 1) of a block.
+     * Задняя грань (Z - 1).
      */
-    private void addBackFace(int x, int y, int z, short blockId) {
+    private void addBackFace(int x, int y, int z, short blockId, Chunk chunk, Map<String, Chunk> worldChunks) {
         int offset = vertices.size();
-        vertices.add(new Vector3f(x + 1, y, z));
-        vertices.add(new Vector3f(x, y, z));
-        vertices.add(new Vector3f(x, y + 1, z));
-        vertices.add(new Vector3f(x + 1, y + 1, z));
+        vertices.add(new Vector3f(x + 1, y, z));         // v0
+        vertices.add(new Vector3f(x, y, z));             // v1
+        vertices.add(new Vector3f(x, y + 1, z));         // v2
+        vertices.add(new Vector3f(x + 1, y + 1, z));     // v3
+
+        boolean sLeft   = isBlockSolid(chunk, x - 1, y, z - 1, worldChunks);
+        boolean sRight  = isBlockSolid(chunk, x + 1, y, z - 1, worldChunks);
+        boolean sBottom = isBlockSolid(chunk, x, y - 1, z - 1, worldChunks);
+        boolean sTop    = isBlockSolid(chunk, x, y + 1, z - 1, worldChunks);
+
+        boolean cBottomLeft  = isBlockSolid(chunk, x - 1, y - 1, z - 1, worldChunks);
+        boolean cBottomRight = isBlockSolid(chunk, x + 1, y - 1, z - 1, worldChunks);
+        boolean cTopRight    = isBlockSolid(chunk, x + 1, y + 1, z - 1, worldChunks);
+        boolean cTopLeft     = isBlockSolid(chunk, x - 1, y + 1, z - 1, worldChunks);
+
+        int ao0 = vertexAO(sRight, sBottom, cBottomRight);
+        int ao1 = vertexAO(sLeft, sBottom, cBottomLeft);
+        int ao2 = vertexAO(sLeft, sTop, cTopLeft);
+        int ao3 = vertexAO(sRight, sTop, cTopRight);
 
         BlockType type = Blocks.getBlockType(blockId);
-        int[] tex = type.getTexture("Side"); // Боковая текстура
-        addSharedFaceData(offset, 0, 0, -1, tex[0], tex[1]);
+        int[] tex = type.getTexture("Side");
+        addSharedFaceData(offset, 0, 0, -1, tex[0], tex[1], ao0, ao1, ao2, ao3);
     }
 
     /**
-     * Populates the index, texture coordinate (UV), and normal buffers for a newly constructed face.
+     * Заполняет буферы индексов, UV-координат, нормалей и цветов вершин (AO).
+     * Автоматически устраняет диагональную анизотропию триангуляции (Quad Triangulation Bias).
      */
-    private void addSharedFaceData(int offset, float normX, float normY, float normZ, int atlasX, int atlasY) {
-        indices.add(offset);
-        indices.add(offset + 1);
-        indices.add(offset + 2);
-        indices.add(offset);
-        indices.add(offset + 2);
-        indices.add(offset + 3);
+    private void addSharedFaceData(int offset, float normX, float normY, float normZ,
+                                   int atlasX, int atlasY,
+                                   int ao0, int ao1, int ao2, int ao3) {
+        // Устранение анизотропии триангуляции квада:
+        // Если сумма AO диагонали (v0, v2) больше, чем диагонали (v1, v3),
+        // триангулируем по диагонали (v1, v3) для гладкого градиента интерполяции.
+        if (ao0 + ao2 > ao1 + ao3) {
+            indices.add(offset + 1);
+            indices.add(offset + 2);
+            indices.add(offset + 3);
+            indices.add(offset + 1);
+            indices.add(offset + 3);
+            indices.add(offset);
+        } else {
+            indices.add(offset);
+            indices.add(offset + 1);
+            indices.add(offset + 2);
+            indices.add(offset);
+            indices.add(offset + 2);
+            indices.add(offset + 3);
+        }
 
-        float textureSize = 1.0f / 16.0f; // Это равно 0.0625
+        float textureSize = 1.0f / 16.0f; // 0.0625
 
         float u1 = atlasX * textureSize;
         float v1 = atlasY * textureSize;
@@ -315,5 +507,15 @@ public class ChunkMeshBuilder {
             normals.add(normY);
             normals.add(normZ);
         }
+
+        float b0 = aoToBrightness(ao0);
+        float b1 = aoToBrightness(ao1);
+        float b2 = aoToBrightness(ao2);
+        float b3 = aoToBrightness(ao3);
+
+        colors.add(b0); colors.add(b0); colors.add(b0); colors.add(1.0f);
+        colors.add(b1); colors.add(b1); colors.add(b1); colors.add(1.0f);
+        colors.add(b2); colors.add(b2); colors.add(b2); colors.add(1.0f);
+        colors.add(b3); colors.add(b3); colors.add(b3); colors.add(1.0f);
     }
 }

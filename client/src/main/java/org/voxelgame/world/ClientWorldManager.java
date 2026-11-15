@@ -54,6 +54,9 @@ public class ClientWorldManager implements WorldManager {
     private final ExecutorService meshWorkerPool;
     private final ConcurrentLinkedQueue<ChunkMeshResult> readyMeshes = new ConcurrentLinkedQueue<>();
 
+    // Флаг вычисления Voxel Ambient Occlusion
+    private volatile boolean aoEnabled = true;
+
     public ClientWorldManager(Node rootNode, Material material) {
         this(rootNode, material, 1231123);
     }
@@ -194,6 +197,32 @@ public class ClientWorldManager implements WorldManager {
         }
     }
 
+    public boolean isAoEnabled() {
+        return aoEnabled;
+    }
+
+    /**
+     * Включает или выключает Voxel Ambient Occlusion и перерисовывает все чанки мира.
+     */
+    public void setAoEnabled(boolean enabled) {
+        if (this.aoEnabled != enabled) {
+            this.aoEnabled = enabled;
+            LOG.info("Voxel Ambient Occlusion toggled: " + (enabled ? "ENABLED" : "DISABLED"));
+            rebuildAllLoadedChunks();
+        }
+    }
+
+    /**
+     * Инициирует асинхронную перерисовку всех загруженных чанков.
+     */
+    public void rebuildAllLoadedChunks() {
+        for (Chunk chunk : chunksData.values()) {
+            int cx = (int) chunk.getPosition().x;
+            int cz = (int) chunk.getPosition().z;
+            scheduleChunkRebuild(cx, cz);
+        }
+    }
+
     /**
      * Планирует генерацию и первичное построение меша чанка в пуле фоновых потоков.
      */
@@ -208,8 +237,8 @@ public class ClientWorldManager implements WorldManager {
                     return c;
                 });
 
-                // 2. Строим меш через потокобезопасный threadLocal билдер
-                Mesh mesh = ChunkMeshBuilder.threadLocal().generateMesh(chunk, chunksData);
+                // 2. Строим меш через потокобезопасный threadLocal билдер с учётом AO
+                Mesh mesh = ChunkMeshBuilder.threadLocal().generateMesh(chunk, chunksData, aoEnabled);
 
                 // 3. Отправляем в очередь главного потока
                 readyMeshes.add(new ChunkMeshResult(chunkX, chunkZ, rev, mesh));
@@ -232,7 +261,7 @@ public class ClientWorldManager implements WorldManager {
         int rev = chunkRevisions.compute(key, (k, v) -> (v == null ? 1 : v + 1));
         meshWorkerPool.submit(() -> {
             try {
-                Mesh mesh = ChunkMeshBuilder.threadLocal().generateMesh(chunk, chunksData);
+                Mesh mesh = ChunkMeshBuilder.threadLocal().generateMesh(chunk, chunksData, aoEnabled);
                 readyMeshes.add(new ChunkMeshResult(chunkX, chunkZ, rev, mesh));
             } catch (Exception e) {
                 LOG.log(Level.WARNING, "Error rebuilding chunk " + key, e);

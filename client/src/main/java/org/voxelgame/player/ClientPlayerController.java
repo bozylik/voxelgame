@@ -12,6 +12,7 @@ import org.voxelgame.Simulation;
 import org.voxelgame.blocks.Blocks;
 import org.voxelgame.net.GameSession;
 import org.voxelgame.world.BlockRaycaster;
+import org.voxelgame.world.ClientWorldManager;
 import org.voxelgame.world.WorldManager;
 import org.voxelgame.net.RemoteGameSession;
 
@@ -44,6 +45,7 @@ public class ClientPlayerController {
     private boolean breakRequested;
     private boolean placeRequested;
     private short selectedBlockType = Blocks.STONE;
+    private final ActionListener actionListener;
 
     public ClientPlayerController(PlayerState state, Player playerVisual,
                                   WorldManager world, GameSession session) {
@@ -58,6 +60,28 @@ public class ClientPlayerController {
         if (session instanceof RemoteGameSession) {
             ((RemoteGameSession) session).setOnReconciliation(() -> needsResync = true);
         }
+
+        this.actionListener = (name, isPressed, tpf) -> {
+            switch (name) {
+                case "Forward":     isForward  = isPressed; break;
+                case "Backward":    isBackward = isPressed; break;
+                case "Left":        isLeft     = isPressed; break;
+                case "Right":       isRight    = isPressed; break;
+                case "Jump":        if (isPressed) isJumping = true; break;
+                case "BreakBlock":  if (isPressed) breakRequested = true; break;
+                case "PlaceBlock":  if (isPressed) placeRequested = true; break;
+                case "SelectDirt":  if (isPressed) selectedBlockType = Blocks.DIRT; break;
+                case "SelectGrass": if (isPressed) selectedBlockType = Blocks.GRASS; break;
+                case "SelectStone": if (isPressed) selectedBlockType = Blocks.STONE; break;
+                case "SelectSand":  if (isPressed) selectedBlockType = Blocks.SAND; break;
+                case "ToggleAO":
+                    if (isPressed && this.world instanceof ClientWorldManager) {
+                        ClientWorldManager cwm = (ClientWorldManager) this.world;
+                        cwm.setAoEnabled(!cwm.isAoEnabled());
+                    }
+                    break;
+            }
+        };
     }
 
     public void initKeys(InputManager inputManager) {
@@ -72,27 +96,12 @@ public class ClientPlayerController {
         inputManager.addMapping("SelectGrass", new KeyTrigger(KeyInput.KEY_2));
         inputManager.addMapping("SelectStone", new KeyTrigger(KeyInput.KEY_3));
         inputManager.addMapping("SelectSand",  new KeyTrigger(KeyInput.KEY_4));
+        inputManager.addMapping("ToggleAO",    new KeyTrigger(KeyInput.KEY_O));
 
         inputManager.addListener(actionListener,
                 "Forward", "Backward", "Left", "Right", "Jump", "BreakBlock", "PlaceBlock",
-                "SelectDirt", "SelectGrass", "SelectStone", "SelectSand");
+                "SelectDirt", "SelectGrass", "SelectStone", "SelectSand", "ToggleAO");
     }
-
-    private final ActionListener actionListener = (name, isPressed, tpf) -> {
-        switch (name) {
-            case "Forward":     isForward  = isPressed; break;
-            case "Backward":    isBackward = isPressed; break;
-            case "Left":        isLeft     = isPressed; break;
-            case "Right":       isRight    = isPressed; break;
-            case "Jump":        if (isPressed) isJumping = true; break;
-            case "BreakBlock":  if (isPressed) breakRequested = true; break;
-            case "PlaceBlock":  if (isPressed) placeRequested = true; break;
-            case "SelectDirt":  if (isPressed) selectedBlockType = Blocks.DIRT; break;
-            case "SelectGrass": if (isPressed) selectedBlockType = Blocks.GRASS; break;
-            case "SelectStone": if (isPressed) selectedBlockType = Blocks.STONE; break;
-            case "SelectSand":  if (isPressed) selectedBlockType = Blocks.SAND; break;
-        }
-    };
 
     public void update(float tpf, Camera cam) {
         this.cam = cam;

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.voxelgame.blocks.Blocks;
 import org.voxelgame.world.Chunk;
 
+import java.nio.FloatBuffer;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -123,5 +124,98 @@ class ChunkMeshBuilderTest {
         assertNotNull(meshWithNeighborB);
         assertEquals(20, meshWithNeighborB.getBuffer(VertexBuffer.Type.Position).getData().capacity() / 3,
                 "Seam face between chunk B and chunk A must be culled");
+    }
+
+    @Test
+    void testVertexAoFormula() {
+        ChunkMeshBuilder builder = new ChunkMeshBuilder();
+
+        // 0 блокирующих вокселей -> уровень 3 (максимальный свет)
+        assertEquals(3, builder.vertexAO(false, false, false));
+
+        // 1 блокирующий воксел (ребро или диагональ) -> уровень 2
+        assertEquals(2, builder.vertexAO(true, false, false));
+        assertEquals(2, builder.vertexAO(false, true, false));
+        assertEquals(2, builder.vertexAO(false, false, true));
+
+        // 2 блокирующих воксела (1 ребро + 1 диагональ) -> уровень 1
+        assertEquals(1, builder.vertexAO(true, false, true));
+        assertEquals(1, builder.vertexAO(false, true, true));
+
+        // Оба смежных ребра заблокированы -> уровень 0 (максимальное затемнение)
+        assertEquals(0, builder.vertexAO(true, true, false));
+        assertEquals(0, builder.vertexAO(true, true, true));
+    }
+
+    @Test
+    void testIsolatedBlockHasFullBrightnessAO() {
+        Chunk chunk = new Chunk(new Vector3f(0, 0, 0));
+        chunk.setBlock(8, 10, 8, Blocks.STONE);
+
+        ChunkMeshBuilder builder = new ChunkMeshBuilder();
+        Mesh mesh = builder.generateMesh(chunk, Collections.emptyMap());
+
+        assertNotNull(mesh);
+        VertexBuffer colorBuffer = mesh.getBuffer(VertexBuffer.Type.Color);
+        assertNotNull(colorBuffer, "Vertex color buffer must be present for AO");
+
+        // 24 вершины * 4 компонента (RGBA) = 96 элементов
+        FloatBuffer fb = (FloatBuffer) colorBuffer.getData();
+        assertEquals(96, fb.capacity());
+
+        // Для изолированного блока в открытом воздухе все коэффициенты AO должны быть равны 1.0f (AO_FACTORS[3])
+        for (int i = 0; i < fb.capacity(); i++) {
+            assertEquals(1.0f, fb.get(i), 1e-4f, "Isolated block vertices must have brightness 1.0f");
+        }
+    }
+
+    @Test
+    void testCornerVoxelHasDarkerAO() {
+        Chunk chunk = new Chunk(new Vector3f(0, 0, 0));
+        // Пол на высоте 10
+        chunk.setBlock(5, 10, 5, Blocks.STONE);
+        // Стенка слева (x = 4, y = 11, z = 5) над полом
+        chunk.setBlock(4, 11, 5, Blocks.STONE);
+        // Стенка спереди (x = 5, y = 11, z = 6) над полом
+        chunk.setBlock(5, 11, 6, Blocks.STONE);
+
+        ChunkMeshBuilder builder = new ChunkMeshBuilder();
+        Mesh mesh = builder.generateMesh(chunk, Collections.emptyMap(), true);
+        assertNotNull(mesh);
+
+        VertexBuffer colorBuffer = mesh.getBuffer(VertexBuffer.Type.Color);
+        assertNotNull(colorBuffer);
+
+        FloatBuffer fb = (FloatBuffer) colorBuffer.getData();
+        boolean hasDarkenedVertex = false;
+        for (int i = 0; i < fb.capacity(); i += 4) {
+            float r = fb.get(i);
+            if (r < 0.9f) {
+                hasDarkenedVertex = true;
+                break;
+            }
+        }
+        assertTrue(hasDarkenedVertex, "Vertices touching the corner between two walls must be darkened by AO");
+    }
+
+    @Test
+    void testAoToggleDisabledProducesUniformWhite() {
+        Chunk chunk = new Chunk(new Vector3f(0, 0, 0));
+        chunk.setBlock(5, 10, 5, Blocks.STONE);
+        chunk.setBlock(4, 11, 5, Blocks.STONE);
+        chunk.setBlock(5, 11, 6, Blocks.STONE);
+
+        ChunkMeshBuilder builder = new ChunkMeshBuilder();
+        // Генерируем с отключенным AO
+        Mesh mesh = builder.generateMesh(chunk, Collections.emptyMap(), false);
+        assertNotNull(mesh);
+
+        VertexBuffer colorBuffer = mesh.getBuffer(VertexBuffer.Type.Color);
+        assertNotNull(colorBuffer);
+
+        FloatBuffer fb = (FloatBuffer) colorBuffer.getData();
+        for (int i = 0; i < fb.capacity(); i++) {
+            assertEquals(1.0f, fb.get(i), 1e-4f, "All vertices must be 1.0f when AO is disabled");
+        }
     }
 }
